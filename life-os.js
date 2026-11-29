@@ -3362,8 +3362,8 @@ class LifeOS {
         const d = l.data || {};
         if (!d.connected) {
             body.innerHTML = d.configured
-                ? `<p class="training-note">Connect Spotify to track the podcasts and audiobooks you play. Claude uses them for your daily synthesis and weekly quiz.</p>
-                   <button class="btn btn-primary btn-sm" data-action="connect-spotify">Connect Spotify</button>`
+                ? `<p class="training-note">Connect Spotify in Settings to track the podcasts and audiobooks you play. Claude uses them for your daily synthesis and weekly quiz.</p>
+                   <button class="btn btn-primary btn-sm" data-action="spotify-settings">Open Settings</button>`
                 : '<p class="training-note">Spotify isn\'t set up yet. Settings &rarr; Spotify has the steps.</p>';
             return;
         }
@@ -3432,22 +3432,21 @@ class LifeOS {
         const disconnectBtn = document.getElementById('disconnectSpotifyBtn');
         if (!status) return;
         const say = (text, color = 'var(--text-muted)') => { status.textContent = text; status.style.color = color; };
+        this.setSpotifyLink(null);
         if (!this.convex || this.convex.unauthorized) {
             setup.hidden = true;
             disconnectBtn.style.display = 'none';
-            connectBtn.disabled = true;
-            say('Connect Convex sync above first.');
+            say('Connect Convex sync above first (Convex Backend: URL and app key).');
             return;
         }
         let s;
         try {
             s = await this.convex.query('spotify:status', {});
         } catch (e) {
-            connectBtn.disabled = false;
-            say('Couldn\'t check Spotify right now.', 'var(--warning)');
+            console.error('[LifeOS] Spotify status failed:', e);
+            say('Couldn\'t reach Convex to check Spotify. Try again in a minute.', 'var(--warning)');
             return;
         }
-        connectBtn.disabled = !s.configured;
         connectBtn.textContent = s.connected ? 'Reconnect' : 'Connect Spotify';
         disconnectBtn.style.display = s.connected ? 'inline-block' : 'none';
         setup.hidden = s.configured;
@@ -3458,17 +3457,44 @@ class LifeOS {
                 <li>In the Convex dashboard, Settings &rarr; Environment Variables, add the app's Client ID as <code>SPOTIFY_CLIENT_ID</code> and its Client Secret as <code>SPOTIFY_CLIENT_SECRET</code>. Never paste them into a chat.</li>
                 <li>Come back here and tap Connect Spotify.</li>
             </ol>`;
-            say('Not set up yet.');
+            const missing = (s.missing && s.missing.length ? s.missing : ['SPOTIFY_CLIENT_ID', 'SPOTIFY_CLIENT_SECRET']).join(' and ');
+            say(`Not set up yet: Convex doesn't see ${missing}. Check the exact name in Convex → Settings → Environment Variables (on the same deployment as the URL above).`, 'var(--warning)');
+            return;
         } else if (!s.connected) {
-            say('Not connected.');
+            say('Not connected. Tap Connect Spotify to sign in.');
         } else if (s.lastError) {
             say(`Connected, but the last check failed: ${s.lastError}`, 'var(--danger)');
         } else {
             say(`Connected. ${s.lastSyncAt ? `Last checked ${this.timeAgo(new Date(s.lastSyncAt))}.` : 'The first check is running.'}`, 'var(--success)');
         }
+        await this.prepareSpotifyLink();
     }
 
-    // Spotify's sign-in page; it sends him back to Life OS when done
+    // The sign-in link is fetched ahead (a one-time state, good for 15 minutes) and set on the
+    // Connect link, so the tap itself opens Spotify. iPhone Home Screen apps open a tapped link
+    // reliably; a page change after an await can be ignored there.
+    async prepareSpotifyLink() {
+        try {
+            const url = await this.convex.action('spotify:connectUrl', {});
+            this.setSpotifyLink(url);
+        } catch (e) {
+            console.error('[LifeOS] Spotify sign-in link failed:', e);
+            const status = document.getElementById('spotifyStatus');
+            status.textContent = 'Couldn\'t get the Spotify sign-in ready. Close Settings and open it again.';
+            status.style.color = 'var(--danger)';
+        }
+    }
+
+    setSpotifyLink(url) {
+        const link = document.getElementById('connectSpotifyBtn');
+        if (!link) return;
+        this._spotifyLink = url ? { url, at: Date.now() } : null;
+        if (url) link.setAttribute('href', url);
+        else link.removeAttribute('href');
+        link.setAttribute('aria-disabled', url ? 'false' : 'true');
+    }
+
+    // Spotify's sign-in page with a fresh link (used when the prepared one is too old); it sends him back to Life OS when done
     async connectSpotify() {
         if (!this.convex) return;
         try {
@@ -6434,10 +6460,23 @@ class LifeOS {
         });
 
         // Spotify (podcasts and audiobooks for the quiz): Settings buttons, and Connect on the Listening card
-        document.getElementById('connectSpotifyBtn').addEventListener('click', () => this.connectSpotify());
+        document.getElementById('connectSpotifyBtn').addEventListener('click', (e) => {
+            const link = this._spotifyLink;
+            if (!link) { e.preventDefault(); return; } // not ready yet: the status line says why
+            const status = document.getElementById('spotifyStatus');
+            status.textContent = 'Opening Spotify…';
+            status.style.color = 'var(--text-muted)';
+            // The link's one-time state lasts 15 minutes; past 12, get a fresh one instead
+            if (Date.now() - link.at > 12 * 60e3) { e.preventDefault(); this.connectSpotify(); }
+        });
         document.getElementById('disconnectSpotifyBtn').addEventListener('click', () => this.disconnectSpotify());
         document.getElementById('listeningBody').addEventListener('click', (e) => {
-            if (e.target.closest('[data-action="connect-spotify"]')) this.connectSpotify();
+            if (!e.target.closest('[data-action="spotify-settings"]')) return;
+            this.openModal('settingsModal');
+            this.updateConvexStatusUI();
+            this.renderReminderSettings();
+            this.renderSpotifySettings();
+            document.getElementById('spotifySetting').scrollIntoView({ block: 'start' });
         });
 
         // Reminders — times and timezone live in data.settings.reminders, which the Convex cron reads

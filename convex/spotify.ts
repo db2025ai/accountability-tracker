@@ -41,6 +41,8 @@ const OPEN_DAYS = 14;
 const clientId = () => process.env.SPOTIFY_CLIENT_ID || "";
 const clientSecret = () => process.env.SPOTIFY_CLIENT_SECRET || "";
 const configured = () => !!(clientId() && clientSecret());
+// Names only (never values), so Settings can say which one Convex doesn't see
+const missingVars = () => ["SPOTIFY_CLIENT_ID", "SPOTIFY_CLIENT_SECRET"].filter((k) => !process.env[k]);
 export const redirectUri = () =>
   process.env.SPOTIFY_REDIRECT_URI || `${(process.env.CONVEX_SITE_URL || "").replace(/\/$/, "")}/spotify/callback`;
 
@@ -78,7 +80,7 @@ export const status = query({
   args: { appKey: v.optional(v.string()) },
   handler: async (ctx, { appKey }) => {
     requireAppKey(appKey);
-    return { ...statusOf(await authRow(ctx)), redirectUri: redirectUri() };
+    return { ...statusOf(await authRow(ctx)), missing: missingVars(), redirectUri: redirectUri() };
   },
 });
 
@@ -462,5 +464,5 @@ export const callback = httpAction(async (ctx, req) => {
   } catch (e: any) {
     return page(502, "Couldn't finish connecting", String(e?.message || e));
   }
-  return page(200, "Spotify is connected", "Life OS now checks your podcasts and audiobooks every few hours, and the first check is running. Whatever you had already played counts as before today. You can close this page.");
+  return page(200, "Spotify is connected", "Life OS now checks your podcasts and audiobooks every few hours, and the first check is running. Whatever you had already played counts as before today. You can close this page (on iPhone, tap Done at the top).");
 });

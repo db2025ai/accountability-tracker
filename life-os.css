@@ -4514,6 +4514,8 @@ textarea.autogrow {
 .listen-bar { margin: 6px 0 4px; height: 6px; }
 .listen-foot { margin: 14px 0 0; }
 .listen-error { margin: 6px 0 0; color: var(--danger); }
+#spotifySetting a.btn { text-decoration: none; }
+#spotifySetting .btn[aria-disabled="true"] { opacity: 0.45; pointer-events: none; }
 .spotify-setup { font-size: 0.82rem; color: var(--text-muted); margin: 0 0 10px; }
 .spotify-setup ol { margin: 0; padding-left: 1.2em; }
 .spotify-setup li { margin-bottom: 4px; }

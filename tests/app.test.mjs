@@ -1181,23 +1181,29 @@ const score = (page, weekIdx, name) => page.evaluate(([wi, n]) => {
     await context.route('https://fake-test.convex.cloud/**', r => {
         const { path } = JSON.parse(r.request().postData() || '{}');
         calls.push(path);
-        if (path === 'spotify:status') return r.fulfill(ok({ ...state, connectedAt: null, redirectUri: 'https://energetic-fly-308.convex.site/spotify/callback' }));
+        if (path === 'spotify:status') return r.fulfill(ok({ ...state, connectedAt: null, missing: state.configured ? [] : ['SPOTIFY_CLIENT_SECRET'], redirectUri: 'https://energetic-fly-308.convex.site/spotify/callback' }));
         if (path === 'spotify:listening') return r.fulfill(ok(state.connected ? { ...state, ...listening } : { ...state, from: '2026-10-07', to: '2026-10-13', podcasts: [], audiobooks: [], books: [] }));
-        if (path === 'spotify:connectUrl') return r.fulfill(ok('https://accounts.spotify.com/authorize?client_id=x&state=y'));
+        if (path === 'spotify:connectUrl') { state.links = (state.links || 0) + 1; return r.fulfill(ok(`https://accounts.spotify.com/authorize?client_id=x&state=s${state.links}`)); }
         if (path === 'spotify:disconnect') { state.connected = false; return r.fulfill(ok({})); }
         if (path === 'workouts:getRange') return r.fulfill(ok({ sessions: [] }));
         if (path === 'nutrition:getRange') return r.fulfill(ok({ targets: { calories: 2400, protein: 190, carbs: 240, fat: 75 }, days: [] }));
         return r.fulfill(ok(path.endsWith(':getData') ? null : []));
     });
+    // Spotify's sign-in page, so tapping the real link can be followed
+    await context.route('https://accounts.spotify.com/**', r => r.fulfill({ contentType: 'text/html', body: '<h1>Spotify sign-in</h1>' }));
+    const ready = async () => {
+        await page.waitForFunction(() => window.lifeOS);
+        await page.evaluate(() => { lifeOS.closeModal('catchUpModal'); window.__opened = []; lifeOS.openExternal = u => window.__opened.push(u); });
+    };
     await page.reload();
-    await page.waitForFunction(() => window.lifeOS);
-    await page.evaluate(() => { lifeOS.closeModal('catchUpModal'); window.__opened = []; lifeOS.openExternal = u => window.__opened.push(u); });
+    await ready();
     const openSettings = async () => {
         await page.evaluate(() => lifeOS.closeModal('settingsModal'));
         await page.click('#mobileSettingsBtn');
         await page.waitForFunction(() => document.getElementById('spotifyStatus').textContent !== '');
-        await page.waitForTimeout(100);
+        await page.waitForTimeout(150);
     };
+    const link = () => page.$eval('#connectSpotifyBtn', a => [a.getAttribute('aria-disabled'), a.getAttribute('href')]);
     const reloadCard = async () => {
         await page.evaluate(() => { lifeOS._listening = null; lifeOS.navigateTo('health'); });
         await page.waitForFunction(() => lifeOS._listening && !lifeOS._listeningLoading);
@@ -1209,19 +1215,31 @@ const score = (page, weekIdx, name) => page.evaluate(([wi, n]) => {
     check('not set up: card points to Settings', /isn't set up yet. Settings → Spotify has the steps/.test(await reloadCard()), true);
     await openSettings();
     check('not set up: steps with the redirect URI', [await page.isVisible('#spotifySetup'), /https:\/\/energetic-fly-308\.convex\.site\/spotify\/callback/.test(await page.textContent('#spotifySetup'))], [true, true]);
-    check('not set up: Connect disabled', await page.isDisabled('#connectSpotifyBtn'), true);
+    check('not set up: says which key Convex is missing', /Convex doesn't see SPOTIFY_CLIENT_SECRET/.test(await page.textContent('#spotifyStatus')), true);
+    check('not set up: Connect looks and is disabled', [await link(), await page.$eval('#connectSpotifyBtn', a => getComputedStyle(a).opacity)], [['true', null], '0.45']);
 
-    // Set up, not connected: Connect opens Spotify's sign-in page
+    // Set up, not connected: the sign-in link is ready before the tap, and tapping it opens Spotify
     state.configured = true;
     await openSettings();
-    check('set up: steps hidden, status says not connected', [await page.isVisible('#spotifySetup'), await page.textContent('#spotifyStatus')], [false, 'Not connected.']);
+    check('set up: steps hidden, status says not connected', [await page.isVisible('#spotifySetup'), await page.textContent('#spotifyStatus')],
+        [false, 'Not connected. Tap Connect Spotify to sign in.']);
+    check('Connect is a ready link to Spotify sign-in', await link(), ['false', 'https://accounts.spotify.com/authorize?client_id=x&state=s1']);
+    await Promise.all([page.waitForURL('https://accounts.spotify.com/**'), page.click('#connectSpotifyBtn')]);
+    check('tapping it opens Spotify sign-in', page.url(), 'https://accounts.spotify.com/authorize?client_id=x&state=s1');
+    await page.goBack();
+    await ready();
+    // A link older than 12 minutes is replaced by a fresh one at the tap
+    await openSettings();
+    await page.evaluate(() => { lifeOS._spotifyLink.at -= 13 * 60e3; });
     await page.click('#connectSpotifyBtn');
     await page.waitForFunction(() => window.__opened.length === 1);
-    check('Connect opens Spotify sign-in', await page.evaluate(() => window.__opened[0]), 'https://accounts.spotify.com/authorize?client_id=x&state=y');
+    check('an old link gets a fresh state', await page.evaluate(() => window.__opened[0]), 'https://accounts.spotify.com/authorize?client_id=x&state=s3');
     await page.evaluate(() => lifeOS.closeModal('settingsModal'));
-    check('card offers Connect too', /Connect Spotify to track/.test(await reloadCard()), true);
-    await page.click('#listeningBody [data-action="connect-spotify"]');
-    await page.waitForFunction(() => window.__opened.length === 2);
+    check('card sends him to Settings', /Connect Spotify in Settings to track/.test(await reloadCard()), true);
+    await page.click('#listeningBody [data-action="spotify-settings"]');
+    await page.waitForFunction(() => document.getElementById('settingsModal').classList.contains('active') && document.getElementById('spotifyStatus').textContent.startsWith('Not connected'));
+    check('Open Settings shows the Spotify section', true, true);
+    await page.evaluate(() => lifeOS.closeModal('settingsModal'));
 
     // Connected: this week's episodes and the audiobook's progress
     Object.assign(state, { connected: true, lastSyncAt: new Date('2026-10-13T18:00:00Z').toISOString() });
@@ -1253,7 +1271,7 @@ const score = (page, weekIdx, name) => page.evaluate(([wi, n]) => {
     await openSettings();
     page.once('dialog', d => d.accept());
     await page.click('#disconnectSpotifyBtn');
-    await page.waitForFunction(() => document.getElementById('spotifyStatus').textContent === 'Not connected.');
+    await page.waitForFunction(() => document.getElementById('spotifyStatus').textContent.startsWith('Not connected.'));
     check('disconnect calls Convex', calls.includes('spotify:disconnect'), true);
     check('every Spotify call goes through the app key layer', calls.filter(c => c.startsWith('spotify:')).every(c => /^spotify:(status|listening|connectUrl|disconnect)$/.test(c)), true);
     check('no page errors', errors, []);
