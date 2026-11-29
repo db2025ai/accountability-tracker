@@ -594,7 +594,7 @@ test("spotify: connect, baseline, a day of listening, the connector", async () =
     };
     const status = () => t.query(api.spotify.status, { appKey });
     expect(await status()).toEqual({ configured: true, connected: false, connectedAt: null, lastSyncAt: null, lastError: null,
-      redirectUri: "https://life.convex.site/spotify/callback" });
+      missing: [], redirectUri: "https://life.convex.site/spotify/callback" });
     expect((await tool("get_listening", {})).connected).toBe(false);
 
     // Connect: Spotify's sign-in page with the read-only scopes and a one-time state
@@ -689,7 +689,7 @@ test("spotify: connect, baseline, a day of listening, the connector", async () =
     // Without the app keys set, Connect explains what's missing
     delete process.env.SPOTIFY_CLIENT_SECRET;
     await expect(t.action(api.spotify.connectUrl, { appKey })).rejects.toThrow(/SPOTIFY_CLIENT_SECRET/);
-    expect((await status()).configured).toBe(false);
+    expect([(await status()).configured, (await status()).missing]).toEqual([false, ["SPOTIFY_CLIENT_SECRET"]]); // names only
   } finally {
     vi.useRealTimers();
     vi.unstubAllGlobals();
