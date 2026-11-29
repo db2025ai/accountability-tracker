@@ -18,11 +18,13 @@ import type * as lib_lifeos from "../lib/lifeos.js";
 import type * as lib_practice from "../lib/practice.js";
 import type * as lib_reminders from "../lib/reminders.js";
 import type * as lib_sleep from "../lib/sleep.js";
+import type * as lib_spotify from "../lib/spotify.js";
 import type * as lifeos from "../lifeos.js";
 import type * as nutrition from "../nutrition.js";
 import type * as plans from "../plans.js";
 import type * as push from "../push.js";
 import type * as pushNode from "../pushNode.js";
+import type * as spotify from "../spotify.js";
 import type * as tasks from "../tasks.js";
 import type * as workouts from "../workouts.js";
 
@@ -43,11 +45,13 @@ declare const fullApi: ApiFromModules<{
   "lib/practice": typeof lib_practice;
   "lib/reminders": typeof lib_reminders;
   "lib/sleep": typeof lib_sleep;
+  "lib/spotify": typeof lib_spotify;
   lifeos: typeof lifeos;
   nutrition: typeof nutrition;
   plans: typeof plans;
   push: typeof push;
   pushNode: typeof pushNode;
+  spotify: typeof spotify;
   tasks: typeof tasks;
   workouts: typeof workouts;
 }>;

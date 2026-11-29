@@ -4502,6 +4502,24 @@ textarea.autogrow {
 .training-what { min-width: 0; overflow-wrap: anywhere; }
 
 /* ========================================
+   Listening card (Health tab): podcasts and audiobooks from Spotify (Convex spotify.ts).
+   Header, note, label and meta styles are shared with the Training card; bars with Nutrition.
+   ======================================== */
+.listen-list { display: flex; flex-direction: column; }
+.listen-row { padding: 10px 0; border-top: 1px solid var(--border-light); min-width: 0; }
+.listen-row:first-child { border-top: 0; padding-top: 0; }
+.listen-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; min-width: 0; }
+.listen-title { font-weight: 600; font-size: 0.9rem; min-width: 0; overflow-wrap: anywhere; }
+.listen-state { flex: 0 0 auto; font-size: 0.8rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.listen-bar { margin: 6px 0 4px; height: 6px; }
+.listen-foot { margin: 14px 0 0; }
+.listen-error { margin: 6px 0 0; color: var(--danger); }
+.spotify-setup { font-size: 0.82rem; color: var(--text-muted); margin: 0 0 10px; }
+.spotify-setup ol { margin: 0; padding-left: 1.2em; }
+.spotify-setup li { margin-bottom: 4px; }
+.spotify-setup code { font-size: 0.78rem; overflow-wrap: anywhere; word-break: break-all; color: var(--text); }
+
+/* ========================================
    Workout mode: full screen like the Meditate player. A session Claude planned, set by set.
    ======================================== */
 .workout-screen {

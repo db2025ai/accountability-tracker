@@ -234,6 +234,17 @@
                 </div>
             </div>
 
+            <!-- Listening: podcasts and audiobooks played on Spotify (Convex spotify.ts), for the daily synthesis and quiz -->
+            <div class="health-log listening-card" id="listeningCard">
+                <div class="training-head">
+                    <h3>Listening</h3>
+                    <span class="training-when">Last 7 days</span>
+                </div>
+                <div id="listeningBody">
+                    <p class="training-note">Podcasts and audiobooks you play on Spotify show up here once it's connected in Settings.</p>
+                </div>
+            </div>
+
             <!-- Health Log -->
             <div class="health-log">
                 <h3>Daily Check-in</h3>
@@ -580,6 +591,16 @@
                         <button class="btn btn-secondary" id="syncToConvexBtn" style="display:none;">Push to Convex</button>
                         <button class="btn btn-secondary" id="pullFromConvexBtn" style="display:none;">Pull from Convex</button>
                     </div>
+                </div>
+                <div class="setting-item" id="spotifySetting">
+                    <label>Spotify</label>
+                    <p class="setting-desc">Tracks the podcasts and audiobooks you play on Spotify (titles and how far you got) so Claude can build your daily synthesis and weekly quiz from them. Checks every few hours. Needs Convex sync.</p>
+                    <div id="spotifySetup" class="spotify-setup" hidden></div>
+                    <div style="display:flex;gap:8px;">
+                        <button class="btn btn-primary" id="connectSpotifyBtn">Connect Spotify</button>
+                        <button class="btn btn-secondary" id="disconnectSpotifyBtn" style="display:none;">Disconnect</button>
+                    </div>
+                    <div id="spotifyStatus" style="font-size:0.8rem;color:var(--text-muted);margin-top:8px;"></div>
                 </div>
                 <div class="setting-item" id="remindersSetting">
                     <label>Reminders</label>

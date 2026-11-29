@@ -203,4 +203,47 @@ export default defineSchema({
     daysPerWeek: v.optional(v.number()),
     updatedAt: v.string(),
   }).index("by_userId", ["userId"]),
+
+  // ---- Spotify listening (spotify.ts): podcast and audiobook progress for the weekly quiz ----
+  // The Spotify sign-in (one row). Only internal functions read the tokens; the app sees status only.
+  spotifyAuth: defineTable({
+    userId: v.string(),
+    accessToken: v.optional(v.string()),
+    refreshToken: v.optional(v.string()),
+    expiresAt: v.optional(v.number()), // ms since epoch
+    scope: v.optional(v.string()),
+    connectedAt: v.optional(v.string()),
+    baselineDone: v.optional(v.boolean()), // the first scan records what was already played, as a baseline
+    lastSyncAt: v.optional(v.string()),
+    lastError: v.optional(v.string()),
+  }).index("by_userId", ["userId"]),
+
+  // A sign-in in progress: the one-time state sent to Spotify and checked on the way back
+  spotifyStates: defineTable({
+    state: v.string(),
+    createdAt: v.number(),
+  }).index("by_state", ["state"]),
+
+  // One row per podcast episode or audiobook chapter with any progress. Titles and progress only.
+  // `history` keeps progress snapshots (newest last, capped), so a date range can say which part was heard.
+  listening: defineTable({
+    userId: v.string(),
+    spotifyId: v.string(),
+    kind: v.string(), // episode | chapter
+    title: v.string(),
+    parentId: v.string(), // show or audiobook id
+    parentName: v.string(), // show or book title
+    authors: v.optional(v.string()),
+    chapterNumber: v.optional(v.number()), // from 1
+    parentTotal: v.optional(v.number()), // chapters in the book
+    releaseDate: v.optional(v.string()),
+    durationMs: v.number(),
+    positionMs: v.number(),
+    finished: v.boolean(),
+    firstHeardAt: v.string(),
+    lastHeardAt: v.string(), // when progress last moved
+    history: v.array(v.object({ at: v.string(), positionMs: v.number(), finished: v.boolean(), baseline: v.optional(v.boolean()) })),
+  })
+    .index("by_user_spotify", ["userId", "spotifyId"])
+    .index("by_user_last", ["userId", "lastHeardAt"]),
 });
