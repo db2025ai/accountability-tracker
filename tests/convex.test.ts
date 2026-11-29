@@ -223,6 +223,10 @@ test("the app key locks every public function", async () => {
     ["mutation", api.health.markSleepApplied, { ids: [] }],
     ["query", api.tasks.pending, {}],
     ["mutation", api.tasks.markApplied, { ids: [] }],
+    ["query", api.spotify.status, {}],
+    ["action", api.spotify.connectUrl, {}],
+    ["mutation", api.spotify.disconnect, {}],
+    ["query", api.spotify.listening, {}],
   ];
   const run = (kind: string, fn: any, args: any) => (t as any)[kind](fn, args);
   const refused = async (kind: string, fn: any, args: any) => {
@@ -512,4 +516,208 @@ test("connector scoring matches the app", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+// ---- Spotify listening (spotify.ts, lib/spotify.ts) ----
+import * as SP from "../convex/lib/spotify";
+import { internal } from "../convex/_generated/api";
+
+// A pretend Spotify: accounts (tokens) and the Web API, with whatever progress the test sets
+function fakeSpotify() {
+  const min = (n: number) => n * 60000;
+  const ep = (id: string, name: string, minutes: number, show?: any) => ({ id, type: "episode", name, duration_ms: min(minutes), release_date: "2026-11-01",
+    description: "LONG DESCRIPTION", resume_point: { fully_played: false, resume_position_ms: 0 }, ...(show ? { show } : {}) });
+  const acquired = { id: "show1", name: "Acquired" };
+  const lex = { id: "show2", name: "Lex Fridman Podcast" };
+  const book = { id: "book1", name: "Atomic Habits", authors: [{ name: "James Clear" }], total_chapters: 3 };
+  const s = {
+    episodes: { E1: ep("E1", "Costco", 180), E2: ep("E2", "Nvidia", 240) } as Record<string, any>,
+    single: { E3: ep("E3", "#450 Robotics", 120, lex) } as Record<string, any>,
+    chapters: [0, 1, 2].map((n) => ({ id: `C${n}`, name: `Chapter ${n + 1}`, chapter_number: n, duration_ms: min(30), resume_point: { fully_played: false, resume_position_ms: 0 } })),
+    playing: null as any,
+    tokenCalls: [] as URLSearchParams[],
+    apiCalls: [] as string[],
+    auths: [] as string[],
+    fail401: 0,
+    fail403: false,
+    tokenN: 0,
+    min,
+    set(o: any, position: number, finished = false) { o.resume_point = { fully_played: finished, resume_position_ms: position }; },
+  };
+  const json = (body: any, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const real = globalThis.fetch;
+  vi.stubGlobal("fetch", async (input: any, init: any = {}) => {
+    const url = String(input?.url ?? input);
+    if (url === "https://accounts.spotify.com/api/token") {
+      s.auths.push(init.headers.Authorization);
+      const body = new URLSearchParams(String(init.body));
+      s.tokenCalls.push(body);
+      if (body.get("code") === "bad") return json({ error: "invalid_grant", error_description: "Invalid authorization code" }, 400);
+      s.tokenN++;
+      return json({ access_token: `access-${s.tokenN}`, token_type: "Bearer", expires_in: 3600, scope: SP.SCOPES.join(" "),
+        ...(body.get("grant_type") === "authorization_code" ? { refresh_token: "refresh-1" } : {}) });
+    }
+    if (!url.startsWith("https://api.spotify.com/v1/")) return real(input, init);
+    const path = url.slice("https://api.spotify.com/v1".length);
+    s.apiCalls.push(path.split("?")[0]);
+    if (s.fail401 > 0) { s.fail401--; return json({ error: { status: 401, message: "The access token expired" } }, 401); }
+    if (s.fail403) return json({ error: { status: 403, message: "Forbidden" } }, 403);
+    if (!/^Bearer access-\d+$/.test(init.headers?.Authorization || "")) return json({ error: { status: 401 } }, 401);
+    if (path.startsWith("/me/shows")) return json({ items: [{ added_at: "x", show: acquired }], next: null });
+    if (path.startsWith("/shows/show1/episodes")) return json({ items: Object.values(s.episodes), next: null });
+    if (path.startsWith("/me/episodes")) return json({ items: [], next: null });
+    if (path.startsWith("/me/audiobooks")) return json({ items: [book], next: null });
+    if (path.startsWith("/audiobooks/book1/chapters")) return json({ items: s.chapters, next: null });
+    if (path.startsWith("/episodes/")) return json(s.single[path.slice("/episodes/".length)]);
+    if (path.startsWith("/me/player/currently-playing")) return s.playing ? json(s.playing) : new Response(null, { status: 204 });
+    return json({ error: { status: 404 } }, 404);
+  });
+  return s;
+}
+
+test("spotify: connect, baseline, a day of listening, the connector", async () => {
+  process.env.MCP_TOKEN = TOKEN;
+  process.env.APP_KEY = APP_KEY;
+  process.env.SPOTIFY_CLIENT_ID = "cid";
+  process.env.SPOTIFY_CLIENT_SECRET = "csecret";
+  process.env.CONVEX_SITE_URL = "https://life.convex.site";
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-11-20T14:00:00Z")); // Fri 9 AM in New York
+  const sp = fakeSpotify();
+  try {
+    const t = convexTest(schema, modules);
+    const tool = async (name: string, args: any) => {
+      const r = await t.fetch(`/mcp/${TOKEN}`, { method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+      const b = await r.json();
+      return b.result.isError ? { err: b.result.content[0].text } : JSON.parse(b.result.content[0].text);
+    };
+    const status = () => t.query(api.spotify.status, { appKey });
+    expect(await status()).toEqual({ configured: true, connected: false, connectedAt: null, lastSyncAt: null, lastError: null,
+      redirectUri: "https://life.convex.site/spotify/callback" });
+    expect((await tool("get_listening", {})).connected).toBe(false);
+
+    // Connect: Spotify's sign-in page with the read-only scopes and a one-time state
+    const url = new URL(await t.action(api.spotify.connectUrl, { appKey }));
+    expect(url.origin + url.pathname).toBe("https://accounts.spotify.com/authorize");
+    expect(url.searchParams.get("client_id")).toBe("cid");
+    expect(url.searchParams.get("redirect_uri")).toBe("https://life.convex.site/spotify/callback");
+    expect(url.searchParams.get("scope")).toBe("user-read-playback-position user-read-currently-playing user-library-read");
+    const state = url.searchParams.get("state")!;
+    expect(state).toMatch(/^[0-9a-f]{48}$/);
+    const back = (q: string) => t.fetch(`/spotify/callback?${q}`, { method: "GET" });
+    let r = await back(`code=abc&state=${"0".repeat(48)}`);
+    expect([r.status, /expired/.test(await r.text())]).toEqual([400, true]);
+    r = await back(`error=access_denied&state=${state}`);
+    expect([r.status, /declined/.test(await r.text())]).toEqual([400, true]);
+    expect((await status()).connected).toBe(false);
+
+    // Already played before connecting: 10 min into Costco, chapter 1 finished
+    sp.set(sp.episodes.E1, sp.min(10));
+    sp.set(sp.chapters[0], 0, true);
+    r = await back(`code=abc&state=${state}`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("Referrer-Policy")).toBe("no-referrer");
+    expect(await r.text()).toMatch(/Spotify is connected/);
+    expect(sp.tokenCalls[0].get("grant_type")).toBe("authorization_code");
+    expect(sp.tokenCalls[0].get("redirect_uri")).toBe("https://life.convex.site/spotify/callback");
+    expect(sp.auths[0]).toBe(`Basic ${btoa("cid:csecret")}`);
+    expect((await back(`code=abc&state=${state}`)).status).toBe(400); // the state works once
+    // The first scan runs right away and records a baseline
+    await new Promise((res) => setTimeout(res, 20));
+    await t.finishInProgressScheduledFunctions();
+    let st = await status();
+    expect([st.connected, st.lastError, !!st.lastSyncAt]).toEqual([true, null, true]);
+    expect(JSON.stringify(st)).not.toMatch(/access-|refresh-/); // tokens never reach the app
+    const today = await tool("get_listening", { from: "2026-11-20", to: "2026-11-20" });
+    expect([today.connected, today.podcasts, today.audiobooks]).toEqual([true, [], []]); // the baseline isn't new listening
+
+    // Saturday: 30 more minutes of Costco, all of Nvidia, a quarter of chapter 2, and an episode
+    // from a show he doesn't follow, caught playing and then refreshed by the scan
+    vi.setSystemTime(new Date("2026-11-21T15:00:00Z"));
+    sp.playing = { currently_playing_type: "episode", progress_ms: sp.min(5), item: sp.single.E3 };
+    expect(await t.action(internal.spotify.checkNowPlaying, {})).toEqual({ playing: "#450 Robotics" });
+    expect(sp.tokenCalls[1].get("grant_type")).toBe("refresh_token"); // yesterday's token had expired
+    expect(sp.tokenCalls[1].get("refresh_token")).toBe("refresh-1");
+    vi.setSystemTime(new Date("2026-11-21T17:00:00Z"));
+    sp.playing = null;
+    sp.set(sp.episodes.E1, sp.min(40));
+    sp.set(sp.episodes.E2, 0, true); // Spotify resets the position once an episode is fully played
+    sp.set(sp.chapters[1], sp.min(15) / 2);
+    sp.set(sp.single.E3, sp.min(10));
+    sp.fail401 = 1; // a token Spotify has revoked early: refresh once and carry on
+    const res = await t.action(internal.spotify.scan, {});
+    expect(res).toEqual({ added: 2, moved: 2, baseline: false }); // Nvidia and chapter 2 new; Costco and #450 moved
+    expect(sp.apiCalls).toContain("/episodes/E3");
+
+    const sat = await tool("get_listening", { from: "2026-11-21", to: "2026-11-21" });
+    const pod = (title: string) => sat.podcasts.find((p: any) => p.episode === title);
+    expect(pod("Costco")).toEqual({ show: "Acquired", episode: "Costco", released: "2026-11-01", heardFromMin: 10, heardToMin: 40, lengthMin: 180, percent: 22, finished: false, lastHeard: "2026-11-21" });
+    expect([pod("Nvidia").heardFromMin, pod("Nvidia").heardToMin, pod("Nvidia").finished, pod("Nvidia").percent]).toEqual([0, 240, true, 100]);
+    expect([pod("#450 Robotics").show, pod("#450 Robotics").heardFromMin, pod("#450 Robotics").heardToMin]).toEqual(["Lex Fridman Podcast", 0, 10]);
+    expect(sat.audiobooks).toEqual([{ book: "Atomic Habits", authors: "James Clear", totalChapters: 3, lastHeard: "2026-11-21", chaptersFinished: 0, upTo: 2,
+      chapters: [{ number: 2, title: "Chapter 2", heardFromMin: 0, heardToMin: 8, lengthMin: 30, percent: 25, finished: false, lastHeard: "2026-11-21" }] }]);
+    expect(JSON.stringify(sat)).not.toMatch(/LONG DESCRIPTION/); // titles and progress only
+    // The default range is the last 7 days through today
+    const week = await tool("get_listening", {});
+    expect([week.from, week.to, week.podcasts.length]).toEqual(["2026-11-15", "2026-11-21", 3]);
+    expect((await tool("get_listening", { from: "2026-11-21", to: "2026-11-20" })).err).toMatch(/on or before/);
+
+    // The app's card: this week plus each audiobook's progress
+    const card = await t.query(api.spotify.listening, { appKey });
+    expect(card.books).toEqual([{ book: "Atomic Habits", totalChapters: 3, finished: 1, current: 2 }]);
+    expect(card.podcasts.length).toBe(3);
+
+    // Nothing moved: a rescan adds no snapshots
+    expect(await t.action(internal.spotify.scan, {})).toEqual({ added: 0, moved: 0, baseline: false });
+
+    // Spotify refuses (e.g. Premium lapsed): the reason shows in Settings
+    sp.fail403 = true;
+    expect((await t.action(internal.spotify.scan, {})).error).toMatch(/Premium/);
+    expect((await status()).lastError).toMatch(/Premium/);
+    sp.fail403 = false;
+
+    // Disconnect: tokens gone, the log stays, the checks stop calling Spotify
+    await t.mutation(api.spotify.disconnect, { appKey });
+    expect((await status()).connected).toBe(false);
+    const calls = sp.apiCalls.length;
+    expect(await t.action(internal.spotify.scan, {})).toEqual({ skipped: true });
+    expect(await t.action(internal.spotify.checkNowPlaying, {})).toEqual({ skipped: true });
+    expect(sp.apiCalls.length).toBe(calls);
+    expect((await tool("get_listening", { from: "2026-11-21", to: "2026-11-21" })).podcasts.length).toBe(3);
+
+    // Without the app keys set, Connect explains what's missing
+    delete process.env.SPOTIFY_CLIENT_SECRET;
+    await expect(t.action(api.spotify.connectUrl, { appKey })).rejects.toThrow(/SPOTIFY_CLIENT_SECRET/);
+    expect((await status()).configured).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    delete process.env.SPOTIFY_CLIENT_ID;
+    delete process.env.SPOTIFY_CLIENT_SECRET;
+  }
+});
+
+test("spotify: progress rules", () => {
+  const item = (positionMs: number, finished = false): SP.Item => ({ spotifyId: "e", kind: "episode", title: "T", parentId: "s", parentName: "S", durationMs: 3600000, positionMs, finished });
+  const a = SP.mergeItem(null, item(600000), "2026-11-20T15:00:00.000Z", false)!;
+  expect(SP.mergeItem(null, item(0), "2026-11-20T15:00:00.000Z", false)).toBe(null); // never played
+  expect(SP.mergeItem(a, item(620000), "2026-11-20T16:00:00.000Z", false)).toBe(null); // 20 s is noise
+  const b = SP.mergeItem(a, item(1200000), "2026-11-21T15:00:00.000Z", false)!;
+  expect([b.history.length, b.lastHeardAt]).toEqual([2, "2026-11-21T15:00:00.000Z"]);
+  expect(SP.heardBetween(b, "2026-11-21", "2026-11-21")).toMatchObject({ fromMs: 600000, toMs: 1200000 });
+  expect(SP.heardBetween(b, "2026-11-20", "2026-11-21")).toMatchObject({ fromMs: 0, toMs: 1200000 });
+  expect(SP.heardBetween(b, "2026-11-22", "2026-11-28")).toBe(null);
+  // Started over from the beginning: counts from 0
+  const c = SP.mergeItem(b, item(300000), "2026-11-22T15:00:00.000Z", false)!;
+  expect(SP.heardBetween(c, "2026-11-22", "2026-11-22")).toMatchObject({ fromMs: 0, toMs: 300000 });
+  // A baseline snapshot is never listening, but it is where listening starts from
+  const d = SP.mergeItem(null, item(600000), "2026-11-20T15:00:00.000Z", true)!;
+  expect(SP.heardBetween(d, "2026-11-20", "2026-11-20")).toBe(null);
+  const e = SP.mergeItem(d, item(0, true), "2026-11-20T18:00:00.000Z", false)!;
+  expect(SP.heardBetween(e, "2026-11-20", "2026-11-20")).toMatchObject({ fromMs: 600000, toMs: 3600000, finished: true });
+  // Late evening in New York is still that day
+  expect(SP.localDate("2026-11-21T03:30:00.000Z")).toBe("2026-11-20");
+  // Next links are only followed back to the Web API
+  expect(SP.authorizeUrl("id", "https://x/cb", "st")).toBe("https://accounts.spotify.com/authorize?response_type=code&client_id=id&scope=user-read-playback-position+user-read-currently-playing+user-library-read&redirect_uri=https%3A%2F%2Fx%2Fcb&state=st");
 });

@@ -8,6 +8,7 @@ import { internal } from "./_generated/api";
 import { WORKOUT_TYPES, LIFTS, MUSCLES, DISTANCE_UNITS } from "./workouts";
 import { sameSecret } from "./lib/auth";
 import { parseSamples, summarizeNight, prevDate, dayLabel, timeLabel } from "./lib/sleep";
+import { callback as spotifyCallback } from "./spotify";
 
 const PROTOCOL_VERSION = "2025-06-18";
 
@@ -368,6 +369,19 @@ const TOOLS: Tool[] = [
     run: (ctx, a) =>
       ctx.runQuery(internal.lifeos.journal, { from: String(a.from), to: String(a.to), ...(a?.includeImported === true ? { includeImported: true } : {}) }),
   },
+  // ---- Spotify listening (spotify.ts) ----
+  {
+    name: "get_listening",
+    description:
+      "Podcast episodes and audiobook chapters he played on Spotify between two dates (default the last 7 days), from Spotify's " +
+      "progress, checked every few hours: show and episode (or book and chapter) titles, length, and the part he played in the " +
+      "range (heardFromMin to heardToMin), finished or not. Titles and progress only. Start the daily synthesis and the weekly " +
+      "quiz with it instead of asking what he listened to. For an episode, find its YouTube version (match show, title and " +
+      "length), save it to Reader and quiz on the part he played. For a chapter, quiz from what you know of the book and say " +
+      "how well you know it. Things played somewhere other than Spotify won't be here, so still ask about those.",
+    inputSchema: { type: "object", properties: { from: date, to: date } },
+    run: (ctx, a) => ctx.runQuery(internal.spotify.listeningSummary, { ...optDate(a, "from"), ...optDate(a, "to") }),
+  },
 ];
 
 // An optional YYYY-MM-DD argument, left out when blank
@@ -453,7 +467,8 @@ const INSTRUCTIONS =
   "app's workout mode, and keep the training profile current. When he asks to add something to his to-dos or " +
   "task list, use add_task (list_tasks shows what's open). For his habits and accountability, read get_today " +
   "(today's checklist), get_week (score, strikes by goal, his Monday goal), get_trends (week over week) and get_goals; " +
-  "get_practice is his cooking and writing curriculum and get_journal his reflections and meditations. Those are " +
+  "get_practice is his cooking and writing curriculum and get_journal his reflections and meditations. " +
+  "get_listening is what he played on Spotify (podcasts and audiobooks, with how far), for his daily synthesis and weekly quiz. Those are " +
   "read-only: he ticks habits in the app. Dates are local (America/New_York) YYYY-MM-DD.";
 
 type Rpc = { jsonrpc: "2.0"; id?: string | number | null; method: string; params?: any };
@@ -580,6 +595,8 @@ const ingestSleep = httpAction(async (ctx, req) => {
 
 const http = httpRouter();
 http.route({ path: "/ingest/sleep", method: "POST", handler: ingestSleep });
+// Spotify sends him back here after he approves Life OS (spotify.ts). The one-time state is the key.
+http.route({ path: "/spotify/callback", method: "GET", handler: spotifyCallback });
 http.route({ pathPrefix: "/mcp/", method: "POST", handler: mcp });
 http.route({ pathPrefix: "/mcp/", method: "GET", handler: noStream });
 http.route({ pathPrefix: "/mcp/", method: "DELETE", handler: noStream });

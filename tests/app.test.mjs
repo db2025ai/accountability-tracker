@@ -1156,6 +1156,110 @@ const score = (page, weekIdx, name) => page.evaluate(([wi, n]) => {
     await context.close();
 }
 
+// ================= Listening card + Settings → Spotify (Convex spotify.ts) =================
+{
+    console.log('\n— Listening (Spotify) —');
+    {
+        const { context, page } = await newPage();
+        await page.evaluate(() => lifeOS.navigateTo('health'));
+        check('no Convex: card explains what to connect', /Connect Convex in Settings, then Spotify/.test(await page.textContent('#listeningBody')), true);
+        await context.close();
+    }
+    const ok = value => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'success', value }) });
+    const state = { configured: false, connected: false, lastSyncAt: null, lastError: null };
+    const calls = [];
+    const listening = {
+        from: '2026-10-07', to: '2026-10-13',
+        podcasts: [
+            { show: 'Acquired', episode: 'Costco <Part 1>', heardFromMin: 10, heardToMin: 40, lengthMin: 180, percent: 22, finished: false, lastHeard: '2026-10-13' },
+            { show: 'Lex Fridman Podcast', episode: '#450 Robotics', heardFromMin: 0, heardToMin: 120, lengthMin: 120, percent: 100, finished: true, lastHeard: '2026-10-12' },
+        ],
+        audiobooks: [{ book: 'Atomic Habits', authors: 'James Clear', totalChapters: 20, chapters: [{ number: 4, title: 'Chapter 4' }, { number: 5, title: 'Chapter 5' }], chaptersFinished: 1, upTo: 5, lastHeard: '2026-10-13' }],
+        books: [{ book: 'Atomic Habits', totalChapters: 20, finished: 4, current: 5 }],
+    };
+    const { context, page, errors } = await newPage({ width: 390, init: () => localStorage.setItem('lifeOS_convexUrl', 'https://fake-test.convex.cloud') });
+    await context.route('https://fake-test.convex.cloud/**', r => {
+        const { path } = JSON.parse(r.request().postData() || '{}');
+        calls.push(path);
+        if (path === 'spotify:status') return r.fulfill(ok({ ...state, connectedAt: null, redirectUri: 'https://energetic-fly-308.convex.site/spotify/callback' }));
+        if (path === 'spotify:listening') return r.fulfill(ok(state.connected ? { ...state, ...listening } : { ...state, from: '2026-10-07', to: '2026-10-13', podcasts: [], audiobooks: [], books: [] }));
+        if (path === 'spotify:connectUrl') return r.fulfill(ok('https://accounts.spotify.com/authorize?client_id=x&state=y'));
+        if (path === 'spotify:disconnect') { state.connected = false; return r.fulfill(ok({})); }
+        if (path === 'workouts:getRange') return r.fulfill(ok({ sessions: [] }));
+        if (path === 'nutrition:getRange') return r.fulfill(ok({ targets: { calories: 2400, protein: 190, carbs: 240, fat: 75 }, days: [] }));
+        return r.fulfill(ok(path.endsWith(':getData') ? null : []));
+    });
+    await page.reload();
+    await page.waitForFunction(() => window.lifeOS);
+    await page.evaluate(() => { lifeOS.closeModal('catchUpModal'); window.__opened = []; lifeOS.openExternal = u => window.__opened.push(u); });
+    const openSettings = async () => {
+        await page.evaluate(() => lifeOS.closeModal('settingsModal'));
+        await page.click('#mobileSettingsBtn');
+        await page.waitForFunction(() => document.getElementById('spotifyStatus').textContent !== '');
+        await page.waitForTimeout(100);
+    };
+    const reloadCard = async () => {
+        await page.evaluate(() => { lifeOS._listening = null; lifeOS.navigateTo('health'); });
+        await page.waitForFunction(() => lifeOS._listening && !lifeOS._listeningLoading);
+        await page.waitForTimeout(50);
+        return (await page.textContent('#listeningBody')).replace(/\s+/g, ' ').trim();
+    };
+
+    // Not set up: the card points to Settings; Settings shows the steps with the redirect URI
+    check('not set up: card points to Settings', /isn't set up yet. Settings → Spotify has the steps/.test(await reloadCard()), true);
+    await openSettings();
+    check('not set up: steps with the redirect URI', [await page.isVisible('#spotifySetup'), /https:\/\/energetic-fly-308\.convex\.site\/spotify\/callback/.test(await page.textContent('#spotifySetup'))], [true, true]);
+    check('not set up: Connect disabled', await page.isDisabled('#connectSpotifyBtn'), true);
+
+    // Set up, not connected: Connect opens Spotify's sign-in page
+    state.configured = true;
+    await openSettings();
+    check('set up: steps hidden, status says not connected', [await page.isVisible('#spotifySetup'), await page.textContent('#spotifyStatus')], [false, 'Not connected.']);
+    await page.click('#connectSpotifyBtn');
+    await page.waitForFunction(() => window.__opened.length === 1);
+    check('Connect opens Spotify sign-in', await page.evaluate(() => window.__opened[0]), 'https://accounts.spotify.com/authorize?client_id=x&state=y');
+    await page.evaluate(() => lifeOS.closeModal('settingsModal'));
+    check('card offers Connect too', /Connect Spotify to track/.test(await reloadCard()), true);
+    await page.click('#listeningBody [data-action="connect-spotify"]');
+    await page.waitForFunction(() => window.__opened.length === 2);
+
+    // Connected: this week's episodes and the audiobook's progress
+    Object.assign(state, { connected: true, lastSyncAt: new Date('2026-10-13T18:00:00Z').toISOString() });
+    const text = await reloadCard();
+    check('summary: episodes, finished, chapters', /2 episodes · 1 finished · 2 audiobook chapters/.test(text), true);
+    check('podcast rows (titles escaped), newest first', await page.$$eval('#listeningBody .listen-row', els => els.map(e =>
+        [...e.querySelectorAll('.listen-title, .listen-state, .training-meta')].map(x => x.textContent.replace(/\s+/g, ' ').trim()).filter(Boolean).join(' '))), [
+        'Costco <Part 1> 22% Acquired Minute 10 to 40 of 180 · Tue, Oct 13',
+        '#450 Robotics Finished Lex Fridman Podcast All 120 min · Mon, Oct 12',
+        'Atomic Habits 4/20 Chapter 5 of 20 · this week: 4, 5',
+    ]);
+    check('no markup from titles', await page.$$eval('#listeningBody b', els => els.length), 3);
+    check('progress bars', await page.$$eval('#listeningBody .listen-bar i', els => els.map(e => e.style.width)), ['22%', '100%', '20%']);
+    check('says where it comes from and when', /From Spotify · checked 2h ago/.test(text), true);
+    check('fits a 390px phone', await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);
+    await openSettings();
+    check('connected: status and Disconnect', [await page.textContent('#spotifyStatus'), await page.isVisible('#disconnectSpotifyBtn'), await page.textContent('#connectSpotifyBtn')],
+        ['Connected. Last checked 2h ago.', true, 'Reconnect']);
+
+    // A failed check is shown, in Settings and on the card
+    state.lastError = 'Spotify refused (403). Developer apps only work while the app owner has Premium.';
+    await openSettings();
+    check('failed check shown in Settings', /^Connected, but the last check failed: Spotify refused/.test(await page.textContent('#spotifyStatus')), true);
+    await page.evaluate(() => lifeOS.closeModal('settingsModal'));
+    check('failed check shown on the card', /Last check failed: Spotify refused/.test(await reloadCard()), true);
+    state.lastError = null;
+
+    // Disconnect (after confirming)
+    await openSettings();
+    page.once('dialog', d => d.accept());
+    await page.click('#disconnectSpotifyBtn');
+    await page.waitForFunction(() => document.getElementById('spotifyStatus').textContent === 'Not connected.');
+    check('disconnect calls Convex', calls.includes('spotify:disconnect'), true);
+    check('every Spotify call goes through the app key layer', calls.filter(c => c.startsWith('spotify:')).every(c => /^spotify:(status|listening|connectUrl|disconnect)$/.test(c)), true);
+    check('no page errors', errors, []);
+    await context.close();
+}
+
 // ================= App key (Convex refuses requests without it) =================
 {
     console.log('\n— App key —');

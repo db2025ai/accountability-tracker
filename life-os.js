@@ -1284,6 +1284,7 @@ class LifeOS {
             this.maybeShowCatchUp(); // once a day, after the late-night hours
             this.updateAppBadge();
             this.syncTasks(); // to-dos added from Claude while the app was in the background
+            if (document.getElementById('settingsModal')?.classList.contains('active')) this.renderSpotifySettings();
         });
     }
 
@@ -3060,6 +3061,7 @@ class LifeOS {
         this.renderHealthCharts();
         this.renderNutrition();
         this.renderTraining();
+        this.renderListening();
     }
 
     // ========================================
@@ -3333,6 +3335,166 @@ class LifeOS {
         } finally {
             this._trainingLoading = false;
         }
+    }
+
+    // ========================================
+    // Listening (podcasts and audiobooks played on Spotify; Convex spotify.ts checks every few hours).
+    // Claude reads the same log (get_listening) for the daily synthesis and weekly quiz; this only displays.
+    // ========================================
+    renderListening() {
+        const body = document.getElementById('listeningBody');
+        if (!body) return;
+        if (!this.convex) {
+            body.innerHTML = '<p class="training-note">Connect Convex in Settings, then Spotify, to track the podcasts and audiobooks you play.</p>';
+            return;
+        }
+        const l = this._listening;
+        const stale = !l || Date.now() - l.loadedAt > 60e3 || l.today !== this.localDateKey(new Date());
+        if (stale) this.loadListening();
+        if (!l) {
+            body.innerHTML = '<p class="training-note">Loading&hellip;</p>';
+            return;
+        }
+        if (l.error) {
+            body.innerHTML = '<p class="training-note">Couldn\'t load listening. It\'ll appear when the connection is back.</p>';
+            return;
+        }
+        const d = l.data || {};
+        if (!d.connected) {
+            body.innerHTML = d.configured
+                ? `<p class="training-note">Connect Spotify to track the podcasts and audiobooks you play. Claude uses them for your daily synthesis and weekly quiz.</p>
+                   <button class="btn btn-primary btn-sm" data-action="connect-spotify">Connect Spotify</button>`
+                : '<p class="training-note">Spotify isn\'t set up yet. Settings &rarr; Spotify has the steps.</p>';
+            return;
+        }
+        const esc = s => this.escapeHtml(String(s ?? ''));
+        const bar = pct => `<div class="nutrition-bar listen-bar"><i style="width:${Math.max(0, Math.min(100, Number(pct) || 0))}%"></i></div>`;
+        const day = key => {
+            const [y, m, dd] = String(key).split('-').map(Number);
+            return new Date(y, m - 1, dd).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+        };
+        const podcasts = d.podcasts || [];
+        const chaptersHeard = (d.audiobooks || []).reduce((n, b) => n + b.chapters.length, 0);
+        const finished = podcasts.filter(p => p.finished).length;
+        const summary = podcasts.length || chaptersHeard
+            ? `<div class="training-summary"><span class="training-big">${podcasts.length}</span> <span>${podcasts.length === 1 ? 'episode' : 'episodes'}${finished ? ` &middot; ${finished} finished` : ''}${chaptersHeard ? ` &middot; ${chaptersHeard} audiobook ${chaptersHeard === 1 ? 'chapter' : 'chapters'}` : ''}</span></div>`
+            : `<p class="training-note">${d.lastSyncAt ? 'Nothing played on Spotify in the last 7 days.' : 'The first check is running. Listening shows up after it.'}</p>`;
+        const pods = podcasts.slice(0, 6).map(p => `
+            <div class="listen-row">
+                <div class="listen-top"><b class="listen-title">${esc(p.episode)}</b><span class="listen-state">${p.finished ? 'Finished' : `${p.percent}%`}</span></div>
+                <div class="training-meta">${esc(p.show)}</div>
+                ${bar(p.percent)}
+                <div class="training-meta">${p.finished && !p.heardFromMin ? `All ${p.lengthMin} min` : `Minute ${p.heardFromMin} to ${p.heardToMin} of ${p.lengthMin}`} &middot; ${day(p.lastHeard)}</div>
+            </div>`).join('');
+        const heardBy = new Map((d.audiobooks || []).map(b => [b.book, b]));
+        const books = (d.books || []).slice(0, 3).map(b => {
+            const total = b.totalChapters || 0;
+            const week = heardBy.get(b.book);
+            const where = b.current ? `Chapter ${b.current}${total ? ` of ${total}` : ''}` : `${b.finished}${total ? ` of ${total}` : ''} chapters finished`;
+            const thisWeek = week ? ` &middot; this week: ${week.chapters.map(c => c.number ?? '?').join(', ')}` : '';
+            return `<div class="listen-row">
+                <div class="listen-top"><b class="listen-title">${esc(b.book)}</b><span class="listen-state">${total ? `${b.finished}/${total}` : ''}</span></div>
+                ${total ? bar((b.finished / total) * 100) : ''}
+                <div class="training-meta">${where}${thisWeek}</div>
+            </div>`;
+        }).join('');
+        const checked = d.lastSyncAt ? `checked ${this.timeAgo(new Date(d.lastSyncAt))}` : 'first check running';
+        body.innerHTML = `
+            ${summary}
+            ${pods ? `<div class="training-label">Podcasts</div><div class="listen-list">${pods}</div>` : ''}
+            ${books ? `<div class="training-label">Audiobooks</div><div class="listen-list">${books}</div>` : ''}
+            <p class="training-meta listen-foot">From Spotify &middot; ${checked}. Claude uses this for your daily synthesis and weekly quiz.</p>
+            ${d.lastError ? `<p class="training-meta listen-error">Last check failed: ${esc(d.lastError)}</p>` : ''}`;
+    }
+
+    async loadListening() {
+        if (!this.convex || this._listeningLoading) return;
+        this._listeningLoading = true;
+        const today = this.localDateKey(new Date());
+        const from = new Date(); from.setDate(from.getDate() - 6);
+        try {
+            const data = await this.convex.query('spotify:listening', { from: this.localDateKey(from), to: today });
+            this._listening = { data: data || {}, today, loadedAt: Date.now() };
+        } catch (e) {
+            console.error('[LifeOS] listening load failed:', e);
+            this._listening = { error: true, today, loadedAt: Date.now() };
+        } finally {
+            this._listeningLoading = false;
+        }
+        this.renderListening();
+    }
+
+    // Settings → Spotify: setup steps until the app keys are in Convex, then Connect / Disconnect and the last check
+    async renderSpotifySettings() {
+        const status = document.getElementById('spotifyStatus');
+        const setup = document.getElementById('spotifySetup');
+        const connectBtn = document.getElementById('connectSpotifyBtn');
+        const disconnectBtn = document.getElementById('disconnectSpotifyBtn');
+        if (!status) return;
+        const say = (text, color = 'var(--text-muted)') => { status.textContent = text; status.style.color = color; };
+        if (!this.convex || this.convex.unauthorized) {
+            setup.hidden = true;
+            disconnectBtn.style.display = 'none';
+            connectBtn.disabled = true;
+            say('Connect Convex sync above first.');
+            return;
+        }
+        let s;
+        try {
+            s = await this.convex.query('spotify:status', {});
+        } catch (e) {
+            connectBtn.disabled = false;
+            say('Couldn\'t check Spotify right now.', 'var(--warning)');
+            return;
+        }
+        connectBtn.disabled = !s.configured;
+        connectBtn.textContent = s.connected ? 'Reconnect' : 'Connect Spotify';
+        disconnectBtn.style.display = s.connected ? 'inline-block' : 'none';
+        setup.hidden = s.configured;
+        if (!s.configured) {
+            setup.innerHTML = `<ol>
+                <li>At developer.spotify.com, open the Dashboard and create an app (the account needs Spotify Premium). Pick Web API.</li>
+                <li>Add this Redirect URI to the app: <code>${this.escapeHtml(s.redirectUri || '')}</code></li>
+                <li>In the Convex dashboard, Settings &rarr; Environment Variables, add the app's Client ID as <code>SPOTIFY_CLIENT_ID</code> and its Client Secret as <code>SPOTIFY_CLIENT_SECRET</code>. Never paste them into a chat.</li>
+                <li>Come back here and tap Connect Spotify.</li>
+            </ol>`;
+            say('Not set up yet.');
+        } else if (!s.connected) {
+            say('Not connected.');
+        } else if (s.lastError) {
+            say(`Connected, but the last check failed: ${s.lastError}`, 'var(--danger)');
+        } else {
+            say(`Connected. ${s.lastSyncAt ? `Last checked ${this.timeAgo(new Date(s.lastSyncAt))}.` : 'The first check is running.'}`, 'var(--success)');
+        }
+    }
+
+    // Spotify's sign-in page; it sends him back to Life OS when done
+    async connectSpotify() {
+        if (!this.convex) return;
+        try {
+            this.openExternal(await this.convex.action('spotify:connectUrl', {}));
+        } catch (e) {
+            console.error('[LifeOS] Spotify connect failed:', e);
+            const status = document.getElementById('spotifyStatus');
+            status.textContent = 'Couldn\'t start the Spotify sign-in. Check the steps above and try again.';
+            status.style.color = 'var(--danger)';
+        }
+    }
+
+    openExternal(url) {
+        window.location.assign(url);
+    }
+
+    async disconnectSpotify() {
+        if (!this.convex || !confirm('Disconnect Spotify? What it already recorded stays; new listening stops being tracked.')) return;
+        try {
+            await this.convex.mutation('spotify:disconnect', {});
+        } catch (e) {
+            console.error('[LifeOS] Spotify disconnect failed:', e);
+        }
+        this._listening = null;
+        this.renderSpotifySettings();
+        this.renderListening();
     }
 
     // Tick the workout goals on each day a matching session was logged. Returns true if any cell changed.
@@ -6258,6 +6420,7 @@ class LifeOS {
             this.openModal('settingsModal');
             this.updateConvexStatusUI();
             this.renderReminderSettings();
+            this.renderSpotifySettings();
             document.getElementById('convexKeyInput').focus();
         });
 
@@ -6266,7 +6429,15 @@ class LifeOS {
                 this.openModal('settingsModal');
                 this.updateConvexStatusUI();
                 this.renderReminderSettings();
+                this.renderSpotifySettings();
             });
+        });
+
+        // Spotify (podcasts and audiobooks for the quiz): Settings buttons, and Connect on the Listening card
+        document.getElementById('connectSpotifyBtn').addEventListener('click', () => this.connectSpotify());
+        document.getElementById('disconnectSpotifyBtn').addEventListener('click', () => this.disconnectSpotify());
+        document.getElementById('listeningBody').addEventListener('click', (e) => {
+            if (e.target.closest('[data-action="connect-spotify"]')) this.connectSpotify();
         });
 
         // Reminders — times and timezone live in data.settings.reminders, which the Convex cron reads
