@@ -1101,9 +1101,11 @@ const score = (page, weekIdx, name) => page.evaluate(([wi, n]) => {
         await context.close();
     }
     const coreGoal = { category: 'Physical Health', name: 'Core Work Out x1 (can be cardio focused core)', target: 'x1' };
+    const stretchGoal = { category: 'Physical Health', name: '10 Min Stretching/Mobility', target: 'x3' };
     const tSeed = JSON.parse(JSON.stringify(seed));
-    tSeed.goals.push(coreGoal);
+    tSeed.goals.push(coreGoal, stretchGoal);
     tSeed.weeks[1].entries[goals.length] = { goal: { ...coreGoal }, tracking: ['', '', '', '', '', '', ''] };
+    tSeed.weeks[1].entries[goals.length + 1] = { goal: { ...stretchGoal }, tracking: ['', '', '', '', '', '', ''] };
     const entryOf = name => Object.values(tSeed.weeks[1].entries).find(e => e.goal.name === name);
     entryOf('2 Strength Training').tracking = ['', '', '', '', '', '', ''];
     entryOf('2 Cardio Training (1 swim)').tracking = ['X', '', '-', '', '', '', ''];
@@ -1112,7 +1114,7 @@ const score = (page, weekIdx, name) => page.evaluate(([wi, n]) => {
         { date: '2026-09-08', type: 'strength', name: 'Heavy day', minutes: 60, muscles: ['chest', 'legs'],
           lifts: { bench: { e1rm: 255, weight: 225, reps: 4 }, squat: { e1rm: 300, weight: 260, reps: 5 } } },
         { date: '2026-10-11', type: 'core', name: 'Core circuit', minutes: 20, muscles: ['core'], lifts: {} },
-        { date: '2026-10-12', type: 'strength', name: 'Push <day>', minutes: 55, muscles: ['chest', 'shoulders', 'arms'],
+        { date: '2026-10-12', type: 'strength', name: 'Push <day>', minutes: 55, muscles: ['chest', 'shoulders', 'arms', 'core'],
           lifts: { bench: { e1rm: 263, weight: 225, reps: 5 }, ohp: { e1rm: 149, weight: 135, reps: 3 } } },
         { date: '2026-10-12', type: 'cardio', name: 'Easy run', minutes: 28, distance: 3.1, distanceUnit: 'mi', muscles: [], lifts: {} },
         { date: '2026-10-13', type: 'swim', name: 'Pool swim', minutes: 40, distance: 1500, distanceUnit: 'yd', muscles: [], lifts: {} },
@@ -1148,7 +1150,21 @@ const score = (page, weekIdx, name) => page.evaluate(([wi, n]) => {
     const cells = name => page.evaluate(n => Object.values(lifeOS.data.weeks[1].entries).find(e => e.goal.name === n).tracking.slice(0, 3), name);
     check('strength goal ticked on the lifting day', await cells('2 Strength Training'), ['', 'X', '']);
     check('cardio goal ticked for the run; the swim leaves a "doesn\'t apply" day alone', await cells('2 Cardio Training (1 swim)'), ['X', 'X', '-']);
-    check('core goal ticked by the core session', await cells(coreGoal.name), ['X', '', '']);
+    check('core goal ticked by the core session and by a lift with core work', await cells(coreGoal.name), ['X', 'X', '']);
+    check('stretching/mobility ticked by the lift (its warm-up)', await cells(stretchGoal.name), ['', 'X', '']);
+    check('Dec 8 goal tune: renames, retargets, removes, once; old rows keep their schedule', await page.evaluate(() => {
+        const d = { settings: {}, goals: [
+            { category: 'Evening Protocol', name: 'Phone parked before wind-down', target: 'daily', days: [0, 1, 2, 3, 4] },
+            { category: 'Evening Protocol', name: 'Evening reflection (3 highlights)', target: 'daily' },
+            { category: 'Evening Protocol', name: "Stoic Review + Tomorrow's To-Do", target: 'daily' },
+            { category: 'Physical Health', name: '2 Strength Training', target: 'x2' },
+            { category: 'Physical Health', name: '2 Cardio Training (1 swim)', target: 'x2' },
+            { category: 'Evening Protocol', name: 'Read before bed', target: 'daily' }],
+            weeks: [{ entries: { 0: { goal: { name: 'Phone parked before wind-down', target: 'daily' }, tracking: [] } } }] };
+        const ran = lifeOS.tuneGoals(d), again = lifeOS.tuneGoals(d);
+        return [ran, again, d.goals.map(g => `${g.name}|${g.target}`), d.weeks[0].entries[0].goal.days];
+    }), [true, false, ['Phone in wind-down mode (journal + meditate only)|daily', 'Evening reflection + Stoic review (3 highlights)|daily',
+        '3 Strength Training|x3', '1 Cardio Training (zone 2, HIIT or a class)|x1', 'Read before bed|daily'], [0, 1, 2, 3, 4]]);
     check('ticks saved', await page.evaluate(() => Object.values(JSON.parse(localStorage.getItem('lifeOSData')).weeks[1].entries)
         .find(e => e.goal.name === '2 Strength Training').tracking[1]), 'X');
     check('workouts ring counts the ticks', await page.textContent('#workoutCount'), '3/4');
@@ -1549,7 +1565,7 @@ const score = (page, weekIdx, name) => page.evaluate(([wi, n]) => {
         [['Escoffier, A Guide to Modern Cookery (read online)', '_blank', 'noopener'], ['Escoffier backup copy, if Gutenberg is down (Internet Archive)', '_blank', 'noopener'], ['Didion, Slouching Towards Bethlehem (borrow in Libby)', '_blank', 'noopener']]);
     // Weeknight rep comes first and never needs this week's weekend cook
     check('week 2: weeknight rep listed before the weekend project', await page.$$eval('#practiceCard .practice-block:first-child dt', d => d.slice(0, 2).map(x => x.textContent)),
-        ['Weeknight rep (Mon to Thu, about 45 min)', 'Weekend project']);
+        ['Weeknight rep (flexible: use what you have, no store run)', 'Weekend project']);
     check('week 2 weeknight is a boxed-stock baseline', /Weeknight rep[^]*?Baseline, 30 min/.test(await page.textContent('#practiceCard')), true);
     check('no link goes to a site home page', await page.evaluate(() => Object.values(PRACTICE_LINKS).every(l => new URL(l.url).pathname.length > 1)), true);
     check('fits a 390px phone', await page.evaluate(() => document.documentElement.scrollWidth <= 390), true);

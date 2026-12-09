@@ -5185,8 +5185,8 @@ body.workout-open { overflow: hidden; }
                     </div>
                 </div>
                 <div class="stoic-form-group">
-                    <label class="stoic-label" for="stoicIntention">What is my intention for tomorrow?</label>
-                    <textarea id="stoicIntention" rows="2" class="autogrow" autocapitalize="sentences" placeholder="What one thing will I focus on?"></textarea>
+                    <label class="stoic-label" for="stoicIntention">My intention for tomorrow, and my top 3 to-dos</label>
+                    <textarea id="stoicIntention" rows="2" class="autogrow" autocapitalize="sentences" placeholder="One focus, then the three things that matter most"></textarea>
                 </div>
                 <button class="btn btn-primary" id="saveEveningReflectionBtn" style="width:100%;margin-top:8px;">Save Evening Reflection</button>
                 <p class="save-note" id="stoicSaveNote" role="status" aria-live="polite"></p>
@@ -6298,6 +6298,8 @@ const MEDITATIONS = {
 // (facts, then feelings, then meaning) and a read-then-imitate craft session.
 // Weeknight first: the weeknight rep is a standalone 30 to 45 minute dinner early in the week (it may use
 // stock frozen in earlier weeks, never this week's weekend output); the weekend project closes the week.
+// Dec 8 feedback: busy work weeks, so the weeknight rep is flexible (practice the skill with what's in
+// the house, no special shopping) and the study + reading happen on a fixed night, Thursday.
 // Sources: one bought textbook (The Professional Chef, the CIA's own text, as the main cooking
 // reading), Salt Fat Acid Heat (already owned), and otherwise free: public-domain or freely posted
 // texts (PRACTICE_LINKS, shown as links on the card) or a Boston Public Library loan. Don't add
@@ -6410,8 +6412,8 @@ const PRACTICE_TERM = {
             cook: {
                 method: 'Velouté (mother sauce 2) and gentle poaching',
                 why: 'Velouté is stock thickened with blond roux, so it shows whether your stock is good.',
-                weeknight: 'Poach a chicken breast in your frozen white stock, then make sauce suprême (velouté plus cream) from the poaching liquid.',
-                weekend: 'Chicken blanquette: chicken poached in your white stock, the liquid made into velouté and finished with cream and egg yolk.',
+                weeknight: 'Make this week\'s stock: simmer the frozen Thanksgiving turkey carcass 3 to 4 hours, strain, chill, lift off the fat. Freeze whatever you won\'t use within 3 days.',
+                weekend: 'Blanquette: chicken thighs poached in your turkey stock, the liquid made into velouté with a blond roux and finished with cream and egg yolk.',
                 doneWhen: 'Velouté glossy and skimmed; chicken tender, never boiled.',
                 study: 'The Professional Chef: velouté in the sauces chapter, and poaching. Cross-check Escoffier, Chapter II, Nos. 25 to 27.',
                 links: ['escoffier', 'escoffierAlt']
@@ -6620,6 +6622,20 @@ const WEEK_GOAL_PATTERN = /set week.*goals?/i;
 const WEEK_GOAL_RESULTS = { hit: 'Hit it', partly: 'Partly', missed: 'Missed' };
 // Goals the curriculum replaces: the whole Cooking category and the old journaling / open writing goals
 const PRACTICE_REPLACES = g => g.category === 'Cooking' || /written journaling|open writing session/i.test(g.name);
+// Goal changes from Daniel's Dec 8 review. tuneGoals applies them once per data set (settings.goalTune).
+// Like the curriculum swap, only data.goals changes: weeks already created keep their rows (and a
+// renamed or removed goal's schedule is copied onto them), so the changes start with the next new week.
+// - Phone parked: he journals and meditates on his phone, so the goal is wind-down mode, not phone away
+// - Stoic review folds into the evening reflection (its form asks for tomorrow's intention and top 3)
+// - Training: 3 lifts and 1 cardio session a week (zone 2, HIIT or a class; no pool most weeks)
+const GOAL_TUNE_VERSION = 1;
+const GOAL_TUNES = [
+    { from: /^phone parked before wind-down$/i, to: { name: 'Phone in wind-down mode (journal + meditate only)' } },
+    { from: /^evening reflection(?!.*stoic)/i, to: { name: 'Evening reflection + Stoic review (3 highlights)' } },
+    { from: /^stoic review/i, remove: true },
+    { from: /^2 strength training$/i, to: { name: '3 Strength Training', target: 'x3' } },
+    { from: /^2 cardio training/i, to: { name: '1 Cardio Training (zone 2, HIIT or a class)', target: 'x1' } },
+];
 
 class LifeOS {
     constructor() {
@@ -6665,6 +6681,7 @@ class LifeOS {
                 scoringCutover: DEFAULT_SCORING_CUTOVER,
                 practiceGoals: PRACTICE_GOALS_VERSION, // defaults already have the curriculum goals
                 trackingGoal: 1, // and the tracking goal
+                goalTune: GOAL_TUNE_VERSION, // and the Dec 8 goal changes
                 defaultBudgets: {
                     'Food & Dining': 400,
                     'Groceries': 600,
@@ -6697,13 +6714,12 @@ class LifeOS {
             // Evening Protocol
             { category: 'Evening Protocol', name: 'Review expenses 5 min', target: 'daily' },
             { category: 'Evening Protocol', name: 'Skincare PM', target: 'daily' },
-            { category: 'Evening Protocol', name: 'Phone parked before wind-down', target: 'daily' },
+            { category: 'Evening Protocol', name: 'Phone in wind-down mode (journal + meditate only)', target: 'daily' },
             { category: 'Evening Protocol', name: 'Gratitude Journal', target: 'x7' },
             { category: 'Evening Protocol', name: 'Read before bed', target: 'daily' },
             { category: 'Evening Protocol', name: 'Meditate (3-5 min, long exhales)', target: 'daily' },
             { category: 'Evening Protocol', name: 'Review strikes', target: 'daily' },
             { category: 'Evening Protocol', name: 'In bed by 11:15PM', target: 'weeknights' },
-            { category: 'Evening Protocol', name: 'Stoic Review + Tomorrow\'s To-Do', target: 'daily' },
             // Mental Health
             { category: 'Mental Health', name: 'Read 50 pages non-fiction OR 2 audiobook chapters', target: 'weekly' },
             { category: 'Mental Health', name: 'Read 1 parenting book chapter/article', target: 'weekly' },
@@ -6711,8 +6727,8 @@ class LifeOS {
             { category: 'Mental Health', name: 'Set week specific goals on Monday', target: 'weekly' },
             // Physical Health
             { category: 'Physical Health', name: '1 Night of Drinking, 2 drinks max', target: 'x1 max' },
-            { category: 'Physical Health', name: '2 Strength Training', target: 'x2' },
-            { category: 'Physical Health', name: '2 Cardio Training (1 swim)', target: 'x2' },
+            { category: 'Physical Health', name: '3 Strength Training', target: 'x3' },
+            { category: 'Physical Health', name: '1 Cardio Training (zone 2, HIIT or a class)', target: 'x1' },
             { category: 'Physical Health', name: '10 Min Stretching/Mobility', target: 'daily' },
             { ...TRACKING_GOAL },
             { category: 'Physical Health', name: 'Core Work Out x1 (can be cardio focused core)', target: 'x1' },
@@ -6787,6 +6803,7 @@ class LifeOS {
         if (!data.settings.scoringCutover) data.settings.scoringCutover = DEFAULT_SCORING_CUTOVER;
         if (this.migratePracticeGoals(data)) this._practiceGoalsMigrated = true;
         if (this.addTrackingGoal(data)) this._trackingGoalAdded = true;
+        if (this.tuneGoals(data)) this._goalsTuned = true;
         return data;
     }
 
@@ -6803,6 +6820,30 @@ class LifeOS {
             at = last < 0 ? data.goals.length : last + 1;
         }
         data.goals.splice(at, 0, { ...TRACKING_GOAL });
+        return true;
+    }
+
+    // Once per data set: apply GOAL_TUNES (rename, retarget or remove) to data.goals. Weeks already
+    // created keep their rows; getGoalDays looks schedules up by name, so a changed goal's `days` is
+    // copied onto its old rows first and history scores as before. Returns true when it ran.
+    tuneGoals(data) {
+        if (!Array.isArray(data.goals) || (data.settings.goalTune || 0) >= GOAL_TUNE_VERSION) return false;
+        data.settings.goalTune = GOAL_TUNE_VERSION;
+        const tuneOf = g => GOAL_TUNES.find(t => t.from.test(g.name));
+        const oldDays = new Map(data.goals.filter(g => tuneOf(g) && Array.isArray(g.days)).map(g => [g.name, g.days]));
+        for (const week of data.weeks || []) {
+            for (const entry of Object.values(week.entries || {})) {
+                const days = entry.goal && oldDays.get(entry.goal.name);
+                if (days && !Array.isArray(entry.goal.days)) entry.goal.days = [...days];
+            }
+        }
+        const have = new Set(data.goals.map(g => g.name));
+        data.goals = data.goals.flatMap(g => {
+            const t = tuneOf(g);
+            if (!t) return [g];
+            if (t.remove || have.has(t.to.name)) return [];
+            return [{ ...g, ...t.to }];
+        });
         return true;
     }
 
@@ -6935,6 +6976,10 @@ class LifeOS {
 
     // normalizeData only changes this.data; keep the curriculum goal swap once it has happened
     savePracticeGoalsMigration() {
+        if (this._goalsTuned) {
+            this._goalsTuned = false;
+            this.logActivity('Goals updated: wind-down phone, Stoic review in the evening reflection, 3 lifts + 1 cardio'); // saves
+        }
         if (this._trackingGoalAdded) {
             this._trackingGoalAdded = false;
             this.logActivity('Daily calorie + macro tracking goal added'); // saves
@@ -8899,13 +8944,15 @@ class LifeOS {
     // ========================================
     // Training (workouts come from Claude through the Convex connector; this side only reads)
     // ========================================
-    // Goals ticked on each day a matching session was logged. Core moves inside a lift don't
-    // tick the core goal: only a session Claude logs as type "core" does.
+    // Goals ticked on each day a matching session was logged. Since Dec 8 (user's ask) core and
+    // mobility are woven into the lifts: a lift with core work ticks the core goal, and every lift
+    // starts with his stretching warm-up, so it ticks stretching/mobility too.
     get WORKOUT_GOALS() {
         return [
             { pattern: /strength training/i, hit: s => s.type === 'strength' },
             { pattern: /cardio training/i, hit: s => s.type === 'cardio' || s.type === 'swim' },
-            { pattern: /core work ?out/i, hit: s => s.type === 'core' },
+            { pattern: /core work ?out/i, hit: s => s.type === 'core' || (s.type === 'strength' && (s.muscles || []).includes('core')) },
+            { pattern: /stretching|mobility/i, hit: s => s.type === 'mobility' || s.type === 'strength' },
         ];
     }
 
@@ -10009,13 +10056,13 @@ class LifeOS {
                     <div class="practice-kicker">Cooking</div>
                     <h4 class="practice-title">${esc(cook.method)}</h4>
                     <p class="practice-why">${esc(cook.why)}</p>
-                    ${rows([['Weeknight rep (Mon to Thu, about 45 min)', cook.weeknight], ['Weekend project', cook.weekend], ['Done when', cook.doneWhen], ['Study', cook.study], linksRow(cook.links)])}
+                    ${rows([['Weeknight rep (flexible: use what you have, no store run)', cook.weeknight], ['Weekend project', cook.weekend], ['Done when', cook.doneWhen], ['Study (Thursday night)', cook.study], linksRow(cook.links)])}
                 </div>
                 <div class="practice-block">
                     <div class="practice-kicker">Writing</div>
                     <h4 class="practice-title">${esc(write.focus)}</h4>
                     <p class="practice-why">${esc(term.journalRule)}</p>
-                    ${rows([['Read', write.read], ['Wednesday journal', write.wed], ['Saturday journal', write.sat], ['Craft session', write.craft], ['Feedback', write.feedback], ['Done when', write.check], linksRow(write.links)])}
+                    ${rows([['Read (Thursday night)', write.read], ['Wednesday journal', write.wed], ['Saturday journal', write.sat], ['Craft session', write.craft], ['Feedback', write.feedback], ['Done when', write.check], linksRow(write.links)])}
                 </div>`;
         }
 
