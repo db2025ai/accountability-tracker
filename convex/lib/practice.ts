@@ -110,8 +110,8 @@ const PRACTICE_TERM = {
             cook: {
                 method: 'Velouté (mother sauce 2) and gentle poaching',
                 why: 'Velouté is stock thickened with blond roux, so it shows whether your stock is good.',
-                weeknight: 'Poach a chicken breast in your frozen white stock, then make sauce suprême (velouté plus cream) from the poaching liquid.',
-                weekend: 'Chicken blanquette: chicken poached in your white stock, the liquid made into velouté and finished with cream and egg yolk.',
+                weeknight: 'Make this week\'s stock: simmer the frozen Thanksgiving turkey carcass 3 to 4 hours, strain, chill, lift off the fat. Freeze whatever you won\'t use within 3 days.',
+                weekend: 'Blanquette: chicken thighs poached in your turkey stock, the liquid made into velouté with a blond roux and finished with cream and egg yolk.',
                 doneWhen: 'Velouté glossy and skimmed; chicken tender, never boiled.',
                 study: 'The Professional Chef: velouté in the sauces chapter, and poaching. Cross-check Escoffier, Chapter II, Nos. 25 to 27.',
                 links: ['escoffier', 'escoffierAlt']
