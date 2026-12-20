@@ -12,6 +12,23 @@ class ConvexDataLayer {
         // the right one nothing loads or saves, and `unauthorized` says why.
         this.appKey = appKey || '';
         this.unauthorized = false;
+        // Saves go out one at a time, newest snapshot last. Each tick used to fire its own
+        // ~0.5 MB upload; on a phone they could land out of order, leaving an older copy on the
+        // server, and the next poll then pulled that older copy back over the newer local data
+        // (ticks vanishing 10-30 seconds after he made them).
+        this._inFlight = null;
+        this._queued = null;
+        this._lastLocalChange = 0;
+        this._ownUpdatedAt = null;
+    }
+
+    // True while a local change hasn't reached the server yet, or did only a moment ago
+    hasPendingSave(graceMs = 5000) {
+        return !!(this._inFlight || this._queued) || Date.now() - this._lastLocalChange < graceMs;
+    }
+
+    changedLocallySince(t) {
+        return this._lastLocalChange >= t;
     }
 
     isConnected() {
@@ -60,15 +77,35 @@ class ConvexDataLayer {
         }
     }
 
-    // Save data to Convex via HTTP mutation API — fire and forget
-    async save(payload) {
-        if (!this.convexUrl) return;
-        try {
-            const r = await this.call('mutation', 'functions:setData', { payload: JSON.stringify(payload) });
-            if (!r.ok) console.error('[LifeOS] Convex save failed:', r.error);
-        } catch (e) {
-            console.error('[LifeOS] Convex save error:', e);
-        }
+    // Save data to Convex via HTTP mutation API. Snapshots now; one request at a time, and only
+    // the newest waiting snapshot is sent next, so the server always ends on the latest data.
+    save(payload) {
+        if (!this.convexUrl) return Promise.resolve();
+        this._lastLocalChange = Date.now();
+        this._queued = JSON.stringify(payload);
+        if (this._inFlight) return this._inFlight;
+        this._inFlight = (async () => {
+            try {
+                while (this._queued) {
+                    const body = this._queued;
+                    this._queued = null;
+                    try {
+                        const r = await this.call('mutation', 'functions:setData', { payload: body });
+                        if (!r.ok) console.error('[LifeOS] Convex save failed:', r.error);
+                    } catch (e) {
+                        console.error('[LifeOS] Convex save error:', e);
+                    }
+                }
+                // Remember the server's stamp for our own write, so the poll doesn't reload it
+                try {
+                    const r = await this.call('query', 'functions:getUpdatedAt');
+                    if (r.ok) this._ownUpdatedAt = r.value;
+                } catch (e) { /* the poll just reloads once */ }
+            } finally {
+                this._inFlight = null;
+            }
+        })();
+        return this._inFlight;
     }
 
     // Call any Convex function over HTTP; throws on failure (unlike load/save)
@@ -83,20 +120,24 @@ class ConvexDataLayer {
     mutation(path, args) { return this.run('mutation', path, args); }
     action(path, args) { return this.run('action', path, args); }
 
-    // Polling-based subscribe — checks for changes every 30s
+    // Polling-based subscribe — checks for changes every 30s. Never pulls while a local change is
+    // still on its way up, and skips the stamp left by our own save.
     subscribe(callback) {
         if (!this.convexUrl) return;
         let lastUpdatedAt = null;
         this._pollInterval = setInterval(async () => {
+            if (this.hasPendingSave()) return;
             try {
                 const r = await this.call('query', 'functions:getUpdatedAt');
                 if (!r.ok) return;
                 const updatedAt = r.value;
                 if (updatedAt && updatedAt !== lastUpdatedAt) {
-                    if (lastUpdatedAt !== null) {
-                        // Something changed — load full data
+                    if (lastUpdatedAt !== null && updatedAt !== this._ownUpdatedAt) {
+                        // Something changed elsewhere — load full data
+                        const started = Date.now();
                         const data = await this.load();
-                        if (data) callback(data);
+                        if (!data || this.changedLocallySince(started) || this.hasPendingSave()) return; // try again next poll
+                        callback(data);
                     }
                     lastUpdatedAt = updatedAt;
                 }

@@ -1238,8 +1238,10 @@ class LifeOS {
 
         // After local render, pull fresher data from Convex
         if (this.convex) {
+            const loadStarted = Date.now();
             this.convex.load().then(remote => {
-                if (remote) {
+                // A tick made while the cloud copy was loading wins; it's already saving up
+                if (remote && !this.convex.changedLocallySince(loadStarted)) {
                     const remoteWeeks = (remote.weeks || []).length;
                     const localWeeks = (this.data.weeks || []).length;
                     if (remoteWeeks >= localWeeks) {
