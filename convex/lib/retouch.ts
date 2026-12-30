@@ -1,8 +1,15 @@
-// Turns a phone photo of one garment into a clean product-style picture, with Google's image model.
-// Needs GEMINI_API_KEY in the Convex environment (paid: about 7 cents a picture). Setup: docs/closet/AI-PHOTOS.md
-export const DAILY_LIMIT = 80; // a stop on surprises: about $5 a day at most
-export const model = () => process.env.GEMINI_IMAGE_MODEL || "gemini-3.1-flash-image";
-export const ready = () => (process.env.GEMINI_API_KEY ?? "").trim().length > 10;
+// Turns a photo of one garment into a clean product-style picture. Two services can do it:
+//   Cloudflare Workers AI (free daily allowance, no card): CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_TOKEN
+//   Google (paid, about 7 cents a picture): GEMINI_API_KEY. Used instead when it's set.
+// Setup: docs/closet/AI-PHOTOS.md
+const env = (k: string) => (process.env[k] ?? "").trim();
+export type Service = { name: "cloudflare" | "google"; size: number; perDay: number };
+// size: the longest side of the photo the phone sends. Cloudflare's model takes less than 512 px.
+// perDay: 10,000 free units a day at about 126 a picture; for Google, a stop on surprises.
+export const service = (): Service | null =>
+  env("GEMINI_API_KEY").length > 10 ? { name: "google", size: 1024, perDay: 80 }
+  : env("CLOUDFLARE_ACCOUNT_ID") && env("CLOUDFLARE_AI_TOKEN") ? { name: "cloudflare", size: 511, perDay: 75 }
+  : null;
 
 const LAID: Record<string, string> = {
   Trousers: "Show the full length, front view, waistband level at the top, legs straight and slightly apart.",
@@ -12,36 +19,59 @@ const LAID: Record<string, string> = {
   Accessories: "Show the whole item, front view, laid out neatly.",
 };
 export const prompt = (category: string) =>
-  "This is a phone photo of one item of clothing that I own. Make a clean online-store product photo of exactly this item. " +
+  "This is a photo of one item of clothing that I own. Make a clean online-store product photo of exactly this item. " +
   "Press out the wrinkles and creases, straighten it and make it symmetrical, as if it had been steamed and styled. " +
   (LAID[category] ?? "Front view, laid flat, closed the way it is in the photo, sleeves relaxed and slightly away from the body.") +
   " The whole item is in frame with a margin around it. Plain pure white background, soft even light, no shadow, no hanger, no person, no mannequin, no props, no added text. " +
   "It must stay the same item: keep the exact color, pattern and its scale, fabric texture, collar, cuffs, buttons, zips, pockets, stitching, proportions, and any logo or label that is visible. " +
   "Do not add, remove or invent details, and do not make it look like a different or newer model.";
 
-export type Retouched = { ok: true; type: string; bytes: Uint8Array } | { ok: false; why: "key" | "busy" | "refused" | "failed" };
+export type Retouched = { ok: true; type: string; bytes: Uint8Array } | { ok: false; why: "key" | "busy" | "limit" | "refused" | "failed" };
+const unpack = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 
-export async function retouch(base64: string, type: string, category: string): Promise<Retouched> {
-  let r: Response;
-  try {
-    r = await fetch(`https://generativelanguage.googleapis.com/v1/models/${encodeURIComponent(model())}:generateContent`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": process.env.GEMINI_API_KEY!.trim() },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt(category) }, { inline_data: { mime_type: type, data: base64 } }] }] }),
-    });
-  } catch {
-    return { ok: false, why: "failed" };
-  }
-  if (!r.ok) {
-    // Say what kind of problem it was in the logs, never the key
-    const body = (await r.text().catch(() => "")).slice(0, 300);
-    console.error("[Closet] image model", r.status, body);
-    return { ok: false, why: r.status === 429 || r.status === 503 ? "busy" : r.status === 401 || r.status === 403 || /api key/i.test(body) ? "key" : "failed" };
-  }
+// Say what kind of problem it was in the logs, never the key
+async function trouble(name: string, r: Response): Promise<Retouched> {
+  const body = (await r.text().catch(() => "")).slice(0, 300);
+  console.error(`[Closet] ${name}`, r.status, body);
+  if (/neurons|daily free allocation/i.test(body)) return { ok: false, why: "limit" };
+  if (r.status === 429 || r.status === 503) return { ok: false, why: "busy" };
+  if (r.status === 401 || r.status === 403 || /api key|authentication/i.test(body)) return { ok: false, why: "key" };
+  return { ok: false, why: /flagged|nsfw|safety/i.test(body) ? "refused" : "failed" };
+}
+
+async function cloudflare(photo: string, category: string, ratio: number): Promise<Retouched> {
+  // One megapixel is the smallest amount billed, so use it: sides in steps of 32, never over
+  const w = Math.max(512, Math.min(1408, Math.floor(Math.sqrt(1_000_000 * ratio) / 32) * 32)), h = Math.max(512, Math.min(1408, Math.floor(1_000_000 / w / 32) * 32));
+  const form = new FormData();
+  form.append("prompt", prompt(category));
+  form.append("input_image_0", new Blob([unpack(photo) as any], { type: "image/jpeg" }), "photo.jpg");
+  form.append("width", String(w));
+  form.append("height", String(h));
+  const model = env("CLOUDFLARE_IMAGE_MODEL") || "@cf/black-forest-labs/flux-2-klein-4b";
+  const r = await fetch(`https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env("CLOUDFLARE_ACCOUNT_ID"))}/ai/run/${model}`, { method: "POST", headers: { Authorization: `Bearer ${env("CLOUDFLARE_AI_TOKEN")}` }, body: form });
+  if (!r.ok) return trouble("cloudflare", r);
+  const image = ((await r.json().catch(() => null)) as any)?.result?.image;
+  if (!image) return { ok: false, why: "refused" };
+  return { ok: true, type: image.startsWith("/9j") ? "image/jpeg" : "image/png", bytes: unpack(image) };
+}
+
+async function google(photo: string, category: string): Promise<Retouched> {
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1/models/${encodeURIComponent(env("GEMINI_IMAGE_MODEL") || "gemini-3.1-flash-image")}:generateContent`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-goog-api-key": env("GEMINI_API_KEY") },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt(category) }, { inline_data: { mime_type: "image/jpeg", data: photo } }] }] }),
+  });
+  if (!r.ok) return trouble("google", r);
   const j: any = await r.json().catch(() => null);
   const part = (j?.candidates?.[0]?.content?.parts ?? []).find((p: any) => !p.thought && (p.inlineData?.data || p.inline_data?.data));
   const image = part?.inlineData ?? part?.inline_data;
-  if (!image) return { ok: false, why: "refused" };
-  const s = atob(image.data);
-  return { ok: true, type: image.mimeType ?? image.mime_type ?? "image/png", bytes: Uint8Array.from(s, (c) => c.charCodeAt(0)) };
+  return image ? { ok: true, type: image.mimeType ?? image.mime_type ?? "image/png", bytes: unpack(image.data) } : { ok: false, why: "refused" };
+}
+
+export async function retouch(photo: string, category: string, ratio: number): Promise<Retouched> {
+  try {
+    return service()?.name === "google" ? await google(photo, category) : await cloudflare(photo, category, ratio);
+  } catch {
+    return { ok: false, why: "failed" };
+  }
 }

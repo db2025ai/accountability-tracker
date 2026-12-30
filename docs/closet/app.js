@@ -15,7 +15,7 @@ const plus = n => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.g
 const day = (s, o = { weekday: 'short', month: 'short', day: 'numeric' }) => new Date(s + 'T12:00').toLocaleDateString(undefined, o);
 
 /* ---------- state ---------- */
-const EMPTY = { rev: -1, words: '', guide: null, votes: [], city: null, ai: { ready: false, on: false }, items: [], wears: [], outfits: [], trips: [], inspo: [] };
+const EMPTY = { rev: -1, words: '', guide: null, votes: [], city: null, ai: { ready: false, on: false, size: 0 }, items: [], wears: [], outfits: [], trips: [], inspo: [] };
 let key = store.get('closet_appKey') || store.get('lifeOS_appKey') || '', D = { ...EMPTY }, ready = false, history = R.history([]), learned = R.learn([], [], []);
 const UI = { tab: 'today', when: new Date().getHours() >= 18 ? 1 : 0, mode: 'home', plan: null, picks: null, tune: -1, now: {}, keep: new Set(), seen: [], around: '', cat: 'All', sort: 'new', trip: '', open: {} };
 let weather = null, adding = null;
@@ -131,12 +131,18 @@ const safeCut = async img => {
 };
 /* Redo photos with AI, one at a time in the background. The server makes the picture, this phone cuts it out. */
 const redo = { list: [], busy: '' }, fresh = new Set();
-const WHY = { limit: 'That’s the limit for today. The rest keep your own photos for now.', key: 'Google didn’t accept the key. Check it in Convex.', busy: 'The AI is busy. Try again in a minute.', refused: 'The AI couldn’t redo that one, so it keeps your photo.', failed: 'That one didn’t work, so it keeps your photo.', off: 'AI photos aren’t set up yet.' };
+/* What the AI gets to see: the piece on plain white, filling the frame, as small as the service needs */
+const sendable = async i => {
+  const raw = i.useOriginal || !i.cutUrl, img = await open(new Blob([await fileBytes(raw ? i.photoUrl : i.cutUrl, raw ? i.photo : i.cut)])), w = img.naturalWidth, h = img.naturalHeight, pad = raw ? 0 : Math.max(w, h) * .05, k = Math.min(1, D.ai.size / (Math.max(w, h) + 2 * pad));
+  const c = document.createElement('canvas'); c.width = Math.max(1, Math.floor((w + 2 * pad) * k)); c.height = Math.max(1, Math.floor((h + 2 * pad) * k)); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(img, pad * k, pad * k, w * k, h * k);
+  return { photo: c.toDataURL('image/jpeg', .92).split(',')[1], ratio: c.width / c.height };
+};
+const WHY = { limit: 'That’s all of today’s free AI photos. Redo the rest tomorrow.', key: 'The AI service didn’t accept the key. Check it in Convex.', busy: 'The AI is busy. Try again in a minute.', refused: 'The AI couldn’t redo that one, so it keeps your photo.', failed: 'That one didn’t work, so it keeps your photo.', off: 'AI photos aren’t set up yet.' };
 const redoNext = async () => {
   if (redo.busy || !redo.list.length) return; const id = redo.busy = redo.list.shift(); let why = ''; mark2();
   try {
     if (byId(id)) {
-      const r = await call('action', 'retouch', { id }); why = r.why || '';
+      const r = await call('action', 'retouch', { id, ...await sendable(byId(id)) }); why = r.why || '';
       if (!why) {
         const img = await open(new Blob([await fileBytes(r.url, r.file)])), c = await safeCut(img), cut = c ? await upload(c.blob) : null;
         if (!c) why = 'failed'; if (await change('saveRetouch', { id, ...(cut ? { cut, ratio: c.ratio } : {}) }, true) === null) why = 'failed';

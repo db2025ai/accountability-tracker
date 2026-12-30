@@ -9,14 +9,13 @@ export function closetServer(appKey: string, token: string) {
   process.env.APP_KEY = appKey;
   process.env.MCP_TOKEN = token;
   const t = convexTest(schema, modules);
-  // The image model: answers with whatever picture the test hands over, and keeps what it was asked
-  const google: { picture: string; asked: any[]; status: number } = { picture: "", asked: [], status: 200 };
+  // Cloudflare's image model: answers with whatever picture the test hands over, and keeps what it was asked
+  const ai: { picture: string; asked: any[]; status: number } = { picture: "", asked: [], status: 200 };
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (u: any, o: any) => {
-    if (!String(u).startsWith("https://generativelanguage.googleapis.com/")) return realFetch(u, o);
-    google.asked.push({ url: String(u), headers: o.headers, body: JSON.parse(o.body) });
-    if (google.status !== 200) return new Response("{}", { status: google.status });
-    return Response.json({ candidates: [{ content: { parts: [{ thought: true, inlineData: { mimeType: "image/png", data: "AAAA" } }, { text: "Here it is" }, { inlineData: { mimeType: "image/png", data: google.picture } }] } }] });
+    if (!String(u).startsWith("https://api.cloudflare.com/")) return realFetch(u, o);
+    ai.asked.push({ url: String(u), auth: o.headers.Authorization, prompt: o.body.get("prompt"), photo: Buffer.from(await o.body.get("input_image_0").arrayBuffer()) });
+    return ai.status === 200 ? Response.json({ success: true, result: { image: ai.picture } }) : new Response("{}", { status: ai.status });
   }) as any;
   const files = new Map<string, Blob>();
   // Photos get a real address here; the in-memory store only makes placeholders
@@ -30,7 +29,7 @@ export function closetServer(appKey: string, token: string) {
     return made ? new Blob([made.data], { type: made.type }) : undefined;
   };
   return {
-    google,
+    ai,
     async call(kind: string, path: string, args: any) {
       try {
         const v = await (t as any)[kind]((api as any).closet[path.split(":")[1]], args);

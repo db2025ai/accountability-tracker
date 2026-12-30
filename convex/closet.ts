@@ -7,7 +7,7 @@ import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
 import { DEFAULT_USER } from "./lib/reminders";
 import { requireAppKey } from "./lib/auth";
-import { DAILY_LIMIT, ready as aiReady, retouch as askModel } from "./lib/retouch";
+import { service, retouch as askModel } from "./lib/retouch";
 import { cleanItem, cleanGuide, text, isDate, DEFAULTS, FEELS, FIT_NOTES } from "./lib/closet";
 
 const key = { appKey: v.optional(v.string()) };
@@ -88,7 +88,7 @@ export const load = query({
       words: s?.words ?? "",
       guide: s?.guide ?? null,
       city: s?.city ?? null,
-      ai: { ready: aiReady(), on: aiReady() && !s?.aiOff },
+      ai: { ready: !!service(), on: !!service() && !s?.aiOff, size: service()?.size ?? 0 },
       items: await Promise.all(all.items.map(async (i) => ({ ...plain(i), photoUrl: await url(i.photo), cutUrl: await url(i.cut), aiCutUrl: await url(i.aiCut) }))),
       wears: all.wears.map(plain),
       outfits: all.outfits.map(plain),
@@ -156,17 +156,16 @@ export const removeItem = mutation({
 });
 
 // Redo one piece's photo with AI. The new picture comes back for the phone to cut out, then
-// saveRetouch keeps the cutout and drops the picture. `why` says what went wrong, never the key.
+// saveRetouch keeps the cutout and drops the picture. `photo` is a small JPEG the phone made, base64. `why` says what went wrong, never the key.
 export const retouch = action({
-  args: { ...key, id: v.string() },
-  handler: async (ctx, { appKey, id }): Promise<{ file: string; url: string | null } | { why: string }> => {
+  args: { ...key, id: v.string(), photo: v.string(), ratio: v.number() },
+  handler: async (ctx, { appKey, id, photo, ratio }): Promise<{ file: string; url: string | null } | { why: string }> => {
     requireAppKey(appKey);
-    if (!aiReady()) return { why: "off" };
+    if (!service()) return { why: "off" };
+    if (photo.length > 1_500_000 || !/^[A-Za-z0-9+/=]+$/.test(photo) || !(ratio > 0)) return { why: "failed" };
     const start = await ctx.runMutation(internal.closet.spend, { id });
     if (!start) return { why: "limit" };
-    const blob = await ctx.storage.get(start.photo);
-    if (!blob) return { why: "failed" };
-    const made = await askModel(await toBase64(blob), blob.type || "image/jpeg", start.category);
+    const made = await askModel(photo, start.category, ratio);
     if (!made.ok) return { why: made.why };
     const file = await ctx.storage.store(new Blob([made.bytes as any], { type: made.type }));
     await ctx.runMutation(internal.closet.holdRetouch, { id, file });
@@ -179,11 +178,10 @@ export const spend = internalMutation({
   args: { id: v.string() },
   handler: async (ctx, { id }) => {
     const row = await find(ctx, "closetItems", id);
-    if (!row.photo) return null;
     const s = await settings(ctx), today = now().slice(0, 10), count = s?.aiDay === today ? s.aiCount ?? 0 : 0;
-    if (count >= DAILY_LIMIT) return null;
+    if (count >= (service()?.perDay ?? 0)) return null;
     if (s) await ctx.db.patch(s._id, { aiDay: today, aiCount: count + 1 });
-    return { photo: row.photo, category: row.category };
+    return { category: row.category };
   },
 });
 
