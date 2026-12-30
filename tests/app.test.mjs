@@ -316,7 +316,7 @@ const score = (page, weekIdx, name) => page.evaluate(([wi, n]) => {
     // Service worker: push shows a notification + sets badge; tap opens Today
     await page.evaluate(() => navigator.serviceWorker.ready);
     const sw = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
-    check('cache bumped', await sw.evaluate(() => caches.keys()), ['life-os-v5']);
+    check('cache bumped', await sw.evaluate(() => caches.keys()), ['life-os-v6']);
     const pushed = await sw.evaluate(async () => {
         const badge = [];
         self.navigator.setAppBadge = (n) => { badge.push(n); return Promise.resolve(); };

@@ -8,12 +8,15 @@
  * @module
  */
 
+import type * as closet from "../closet.js";
+import type * as closetTools from "../closetTools.js";
 import type * as crons from "../crons.js";
 import type * as functions from "../functions.js";
 import type * as health from "../health.js";
 import type * as http from "../http.js";
 import type * as journal from "../journal.js";
 import type * as lib_auth from "../lib/auth.js";
+import type * as lib_closet from "../lib/closet.js";
 import type * as lib_lifeos from "../lib/lifeos.js";
 import type * as lib_practice from "../lib/practice.js";
 import type * as lib_reminders from "../lib/reminders.js";
@@ -35,12 +38,15 @@ import type {
 } from "convex/server";
 
 declare const fullApi: ApiFromModules<{
+  closet: typeof closet;
+  closetTools: typeof closetTools;
   crons: typeof crons;
   functions: typeof functions;
   health: typeof health;
   http: typeof http;
   journal: typeof journal;
   "lib/auth": typeof lib_auth;
+  "lib/closet": typeof lib_closet;
   "lib/lifeos": typeof lib_lifeos;
   "lib/practice": typeof lib_practice;
   "lib/reminders": typeof lib_reminders;

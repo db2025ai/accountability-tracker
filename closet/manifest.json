@@ -1,0 +1,15 @@
+{
+  "name": "Closet",
+  "short_name": "Closet",
+  "description": "Your clothes, and what to wear today",
+  "id": "/accountability-tracker/closet/",
+  "start_url": "/accountability-tracker/closet/",
+  "scope": "/accountability-tracker/closet/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    { "src": "icon-180.png", "sizes": "180x180", "type": "image/png" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

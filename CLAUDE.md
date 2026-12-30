@@ -242,6 +242,17 @@ Weeks starting **on/after `data.settings.scoringCutover` (`'2026-10-11'`)**: the
 - **Listening card** (Health tab, `renderListening` / `loadListening`, cached in `this._listening`, refetched after 60s or a new day): last 7 days' episodes with the part heard, audiobook progress (chapters finished of the total, the chapter he's on, this week's chapters), the last check and any error. Names come from Spotify: always `escapeHtml`.
 - Tests: "spotify: connect, baseline, a day of listening, the connector" and "spotify: progress rules" in `tests/convex.test.ts` (a fake Spotify via `vi.stubGlobal('fetch')`); "Listening (Spotify)" in `tests/app.test.mjs`.
 
+## Closet (separate app, Dec 30)
+- **Its own Home Screen app** at `/accountability-tracker/closet/`, sharing this repo, Convex deployment and app key. User's choice: no tab in Life OS, and nothing that only lives inside Claude. The only trace in Life OS is Settings → "Copy app key". Source in `closet/` (see `closet/README.md`), copied to `docs/closet/` by build_docs.py. The background-removal model, its runtime and the fonts live only in `docs/closet/vendor/` (16 MB, checksums in the README).
+- **The app picks outfits with plain rules** (`closet/rules.js`: type, color in Lab, dressiness, warmth against the forecast, what he wore lately, how it felt and fit, outfits he turned down). No AI and no API key. **Claude is optional**: he asks in a chat, and `send_outfit` puts its pick at the front of Today.
+- Server: `convex/closet.ts` (tables `closetItems`, `closetWears`, `closetOutfits`, `closetTrips`, `closetInspo`, `closetSettings`), `convex/lib/closet.ts` (types, defaults, cleaning), `convex/closetTools.ts` (connector tools get_closet, view_clothes, describe_clothes, send_outfit, log_outfit, teach_style). Never in the `userData` blob. Every change bumps `closetSettings.rev`; the app checks `closet:rev` every 25 s and reloads when it moved. `CATEGORIES` and `DEFAULTS` exist in both `rules.js` and `lib/closet.ts`: change both (the test compares them).
+- **Photos** go to Convex file storage: the original (max 900 px) and a cutout made on the phone. Deleting a piece deletes its files. Photo URLs are unguessable but not locked. **This repo is public: never commit his photos, style notes or key.**
+- **Getting out**: "Download everything" (zip with photos, CSVs, JSON) and `closet/backup.gs`, a Google Apps Script he runs in his own account for a nightly Drive copy.
+- **Design** (user's feedback: an early version was "AI slop", the next had too much text): white, ink, Libre Caslon Condensed for titles, Hanken Grotesk for the rest. The clothes are the only color. No icons, cards, badges or helper copy. Today is swipeable rows on one mat. Controls are words. Keep it that way.
+- Weather is Open-Meteo (no key, credited in the app's Settings), called from the phone with the city he typed.
+- `sw.js` in either app may only delete its own caches (`life-os-…`, `closet-…`): they share an origin.
+- Tests: `node tests/closet.test.mjs` (rules, then the real app in a browser against the real Convex functions through `tests/closet-server.ts`; pass a folder of photos with a `list.json` to try real ones, `SHOTS=dir` for screenshots) and "closet" in `tests/convex.test.ts`.
+
 ## Architecture Notes
 
 - **Single LifeOS class** contains all logic — no separate modules

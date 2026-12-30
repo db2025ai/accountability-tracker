@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Closet</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.convex.cloud; connect-src 'self' https://*.convex.cloud https://api.open-meteo.com https://geocoding-api.open-meteo.com; worker-src 'self'; font-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Closet">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131312" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main id="main"></main>
+<nav id="nav" aria-label="Sections" hidden></nav>
+<dialog id="sheet"></dialog><dialog id="pick"></dialog>
+<div id="toast" role="status" popover="manual"></div>
+<input type="file" id="f-add" accept="image/*" multiple hidden>
+<input type="file" id="f-insp" accept="image/*" multiple hidden>
+<script src="rules.js"></script>
+<script src="cutout.js"></script>
+<script src="zip.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

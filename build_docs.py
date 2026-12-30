@@ -46,6 +46,10 @@ shutil.copytree('vendor', 'docs/vendor', dirs_exist_ok=True)
 manifest = json.load(open('manifest.json'))
 json.dump(manifest, open('docs/manifest.json', 'w'), indent=2)
 
+# The Closet app (closet/) is plain files with no inlining. Its big libraries live only in
+# docs/closet/vendor/ (see closet/README.md), so nothing here touches that folder.
+shutil.copytree('closet', 'docs/closet', dirs_exist_ok=True, ignore=shutil.ignore_patterns('*.md', '*.gs'))
+
 # The Claude connector (convex/lifeos.ts) reads the practice curriculum and skincare schedule.
 # They live in life-os.js; copy that block into convex/lib/practice.ts so there's one source.
 # The connector only picks up a change after `npx convex deploy`.

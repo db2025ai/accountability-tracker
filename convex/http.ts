@@ -9,6 +9,7 @@ import { WORKOUT_TYPES, LIFTS, MUSCLES, DISTANCE_UNITS } from "./workouts";
 import { sameSecret } from "./lib/auth";
 import { parseSamples, summarizeNight, prevDate, dayLabel, timeLabel } from "./lib/sleep";
 import { callback as spotifyCallback } from "./spotify";
+import { closetTools, CLOSET_INSTRUCTIONS } from "./closetTools";
 
 const PROTOCOL_VERSION = "2025-06-18";
 
@@ -61,7 +62,7 @@ const workoutProps = {
   notes: str,
 };
 
-type Tool = {
+export type Tool = {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
@@ -382,6 +383,7 @@ const TOOLS: Tool[] = [
     inputSchema: { type: "object", properties: { from: date, to: date } },
     run: (ctx, a) => ctx.runQuery(internal.spotify.listeningSummary, { ...optDate(a, "from"), ...optDate(a, "to") }),
   },
+  ...closetTools,
 ];
 
 // An optional YYYY-MM-DD argument, left out when blank
@@ -469,7 +471,7 @@ const INSTRUCTIONS =
   "(today's checklist), get_week (score, strikes by goal, his Monday goal), get_trends (week over week) and get_goals; " +
   "get_practice is his cooking and writing curriculum and get_journal his reflections and meditations. " +
   "get_listening is what he played on Spotify (podcasts and audiobooks, with how far), for his daily synthesis and weekly quiz. Those are " +
-  "read-only: he ticks habits in the app. Dates are local (America/New_York) YYYY-MM-DD.";
+  "read-only: he ticks habits in the app. " + CLOSET_INSTRUCTIONS + " Dates are local (America/New_York) YYYY-MM-DD.";
 
 type Rpc = { jsonrpc: "2.0"; id?: string | number | null; method: string; params?: any };
 
@@ -492,7 +494,9 @@ async function handle(ctx: ActionCtx, msg: Rpc) {
       const tool = TOOLS.find((t) => t.name === msg.params?.name);
       if (!tool) return fail(-32602, `Unknown tool: ${msg.params?.name}`);
       try {
-        const out = await tool.run(ctx, msg.params?.arguments || {});
+        const out: any = await tool.run(ctx, msg.params?.arguments || {});
+        // A tool that shows pictures (view_clothes) returns ready-made content blocks
+        if (Array.isArray(out?.contentBlocks)) return reply({ content: out.contentBlocks, isError: false });
         return reply({ content: [{ type: "text", text: JSON.stringify(out) }], isError: false });
       } catch (e: any) {
         return reply({ content: [{ type: "text", text: `Error: ${e?.message || String(e)}` }], isError: true });
