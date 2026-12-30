@@ -246,4 +246,97 @@ export default defineSchema({
   })
     .index("by_user_spotify", ["userId", "spotifyId"])
     .index("by_user_last", ["userId", "lastHeardAt"]),
+
+  // ---- Closet (its own Home Screen app at /closet/, see closet.ts) ----
+  // Photos live in Convex file storage. `photo` is the picture he took, `cut` the same piece with
+  // its background removed (done on his phone).
+  closetItems: defineTable({
+    userId: v.string(),
+    name: v.string(),
+    category: v.string(), // CATEGORIES in lib/closet.ts
+    colors: v.array(v.string()), // plain names, main one first
+    hex: v.optional(v.string()), // main color, measured from the cutout
+    pattern: v.optional(v.string()), // "Solid" or the pattern
+    fabric: v.optional(v.string()),
+    warmth: v.number(), // 1 light, 2 medium, 3 warm
+    dress: v.number(), // 1 lounge to 5 formal
+    fit: v.optional(v.string()),
+    brand: v.optional(v.string()),
+    condition: v.optional(v.string()),
+    notes: v.optional(v.string()),
+    photo: v.optional(v.id("_storage")),
+    cut: v.optional(v.id("_storage")),
+    ratio: v.optional(v.number()), // width / height of the cutout
+    useOriginal: v.optional(v.boolean()), // show the photo when the cutout came out badly
+    detailed: v.boolean(), // Claude (or he) has filled in the details
+    retired: v.boolean(),
+    createdAt: v.string(),
+    updatedAt: v.string(),
+  }).index("by_user", ["userId"]),
+
+  // What he wore. Item ids are kept as strings: a piece deleted later just drops out of the picture.
+  closetWears: defineTable({
+    userId: v.string(),
+    date: v.string(), // local YYYY-MM-DD
+    items: v.array(v.string()),
+    feel: v.optional(v.string()), // Loved it | Fine | Off
+    fits: v.array(v.object({ item: v.string(), fit: v.string() })), // Tight | Good | Loose
+    source: v.optional(v.string()), // app | claude
+    createdAt: v.string(),
+  }).index("by_user_date", ["userId", "date"]),
+
+  // Outfits Claude sent. A trip is a group of outfits with a packing list.
+  closetOutfits: defineTable({
+    userId: v.string(),
+    kind: v.string(), // sent | trip
+    name: v.string(),
+    tip: v.optional(v.string()),
+    items: v.array(v.string()),
+    date: v.optional(v.string()), // the day a sent outfit is for
+    trip: v.optional(v.string()), // the trip's id in closetTrips
+    createdAt: v.string(),
+  }).index("by_user", ["userId"]),
+
+  // Thumbs up and down on whole outfits. Up is also his saved list; the app learns from both.
+  closetVotes: defineTable({
+    userId: v.string(),
+    items: v.array(v.string()),
+    up: v.boolean(),
+    mode: v.optional(v.string()), // the kind of day it was suggested for: home | office | walk | out
+    name: v.optional(v.string()),
+    createdAt: v.string(),
+  }).index("by_user", ["userId"]),
+
+  closetTrips: defineTable({
+    userId: v.string(),
+    name: v.string(), // "Lisbon"
+    from: v.optional(v.string()),
+    to: v.optional(v.string()),
+    extras: v.array(v.string()), // "5 pairs of underwear"
+    packed: v.array(v.string()), // item ids and extras he has ticked
+    createdAt: v.string(),
+  }).index("by_user", ["userId"]),
+
+  // Style inspiration: a photo, a link or a reference in words, and what Claude learned from it
+  closetInspo: defineTable({
+    userId: v.string(),
+    photo: v.optional(v.id("_storage")),
+    ratio: v.optional(v.number()),
+    text: v.optional(v.string()), // link or reference
+    note: v.optional(v.string()), // what he likes about it
+    less: v.optional(v.boolean()), // "less like this"
+    title: v.optional(v.string()),
+    lessons: v.array(v.string()),
+    createdAt: v.string(),
+  }).index("by_user", ["userId"]),
+
+  // One row: his own words, the style guide, his city, and `rev`,
+  // which changes on every write so the app can check cheaply whether anything is new.
+  closetSettings: defineTable({
+    userId: v.string(),
+    rev: v.number(),
+    words: v.string(),
+    guide: v.optional(v.object({ summary: v.string(), do: v.array(v.string()), avoid: v.array(v.string()), colors: v.array(v.object({ name: v.string(), hex: v.string() })) })),
+    city: v.optional(v.object({ name: v.string(), lat: v.number(), lon: v.number() })),
+  }).index("by_user", ["userId"]),
 });

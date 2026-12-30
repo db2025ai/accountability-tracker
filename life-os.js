@@ -6538,6 +6538,18 @@ class LifeOS {
         document.getElementById('enableRemindersBtn').addEventListener('click', () => this.toggleReminders());
         document.getElementById('testReminderBtn').addEventListener('click', () => this.sendTestReminder());
 
+        // The Closet app (docs/closet/) is installed separately, so it needs the key pasted in once
+        document.getElementById('copyAppKeyBtn').addEventListener('click', async (e) => {
+            const btn = e.currentTarget;
+            const saved = localStorage.getItem('lifeOS_appKey');
+            let said = 'No key saved here';
+            if (saved) {
+                try { await navigator.clipboard.writeText(saved); said = 'Copied'; } catch { said = "Couldn't copy"; }
+            }
+            btn.textContent = said;
+            setTimeout(() => { btn.textContent = 'Copy app key'; }, 2500);
+        });
+
         // Convex connection
         document.getElementById('connectConvexBtn').addEventListener('click', async () => {
             const url = document.getElementById('convexUrlInput').value.trim();

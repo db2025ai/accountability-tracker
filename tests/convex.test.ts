@@ -227,13 +227,31 @@ test("the app key locks every public function", async () => {
     ["action", api.spotify.connectUrl, {}],
     ["mutation", api.spotify.disconnect, {}],
     ["query", api.spotify.listening, {}],
+    ["query", api.closet.rev, {}],
+    ["query", api.closet.load, {}],
+    ["mutation", api.closet.uploadUrl, {}],
+    ["mutation", api.closet.addInspo, { text: "1960s Ivy" }],
+    ["mutation", api.closet.saveSettings, { words: "Classic" }],
+  ];
+  // Closet functions that need a real row or file: refused without the key like the rest
+  const stored = await t.run((ctx) => ctx.storage.store(new Blob(["x"], { type: "image/jpeg" })));
+  const locked: [string, any, any][] = [
+    ["action", api.closet.file, { id: stored }],
+    ["mutation", api.closet.addItem, { photo: stored, fields: {} }],
+    ["mutation", api.closet.saveItem, { id: "x", fields: {} }],
+    ["mutation", api.closet.removeItem, { id: "x" }],
+    ["mutation", api.closet.saveWear, { date: "2026-10-19", items: [] }],
+    ["mutation", api.closet.vote, { items: [], up: true }],
+    ["mutation", api.closet.saveInspo, { id: "x", note: "", less: false }],
+    ["mutation", api.closet.remove, { kind: "wear", id: "x" }],
+    ["mutation", api.closet.pack, { id: "x", packed: [] }],
   ];
   const run = (kind: string, fn: any, args: any) => (t as any)[kind](fn, args);
   const refused = async (kind: string, fn: any, args: any) => {
     try { await run(kind, fn, args); return false; } catch (e: any) { return /Unauthorized/.test(String(e?.data ?? e?.message)); }
   };
   process.env.APP_KEY = APP_KEY;
-  for (const [kind, fn, args] of calls) {
+  for (const [kind, fn, args] of [...calls, ...locked]) {
     expect(await refused(kind, fn, args), "no key").toBe(true);
     expect(await refused(kind, fn, { ...args, appKey: "b".repeat(32) }), "wrong key").toBe(true);
     expect(await refused(kind, fn, { ...args, appKey: APP_KEY.slice(1) }), "short key").toBe(true);
@@ -720,4 +738,99 @@ test("spotify: progress rules", () => {
   expect(SP.localDate("2026-11-21T03:30:00.000Z")).toBe("2026-11-20");
   // Next links are only followed back to the Web API
   expect(SP.authorizeUrl("id", "https://x/cb", "st")).toBe("https://accounts.spotify.com/authorize?response_type=code&client_id=id&scope=user-read-playback-position+user-read-currently-playing+user-library-read&redirect_uri=https%3A%2F%2Fx%2Fcb&state=st");
+});
+
+test("closet: photos, details, outfits, trips and wears, from the app and from Claude", async () => {
+  process.env.MCP_TOKEN = TOKEN;
+  process.env.APP_KEY = APP_KEY;
+  const t = convexTest(schema, modules);
+  const raw = async (name: string, args: any = {}) => {
+    const r = await t.fetch(`/mcp/${TOKEN}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
+    return (await r.json()).result;
+  };
+  const tool = async (name: string, args: any = {}) => {
+    const r = await raw(name, args);
+    return { err: r.isError, data: r.isError ? r.content[0].text : JSON.parse(r.content[0].text) };
+  };
+  const store = (s: string) => t.run((ctx) => ctx.storage.store(new Blob([s], { type: "image/jpeg" })));
+  const load = () => t.query(api.closet.load, { appKey });
+  expect((await load()).items).toEqual([]);
+
+  // The app adds photos: defaults come from the type, junk fields are dropped
+  const add = async (category: string, name: string) =>
+    (await t.mutation(api.closet.addItem, { appKey, photo: await store(`photo ${name}`), cut: await store(`cut ${name}`), fields: { category, name, hex: "#23395D", ratio: 0.8, userId: "someone else", dress: 99 } })) as string;
+  const shirt = await add("Shirts", "Blue oxford"), knit = await add("Knitwear", "Grey sweater"), chinos = await add("Trousers", "Khaki chinos"), jeans = await add("Jeans", "Dark jeans"), boots = await add("Shoes", "Brown boots");
+  let all = await load();
+  const s0 = all.items.find((i: any) => i.id === shirt)!;
+  expect(s0).toMatchObject({ name: "Blue oxford", category: "Shirts", dress: 3, warmth: 1, hex: "#23395d", detailed: false, retired: false });
+  expect(s0.photoUrl && s0.cutUrl).toBeTruthy();
+  expect(JSON.stringify(all)).not.toContain("someone else");
+  expect(new TextDecoder().decode((await t.action(api.closet.file, { appKey, id: s0.photo! })).data)).toBe("photo Blue oxford");
+
+  // Claude looks at what has no details yet, five at a time, and fills it in
+  const seen = await raw("view_clothes");
+  expect(seen.content.filter((c: any) => c.type === "image")).toHaveLength(5);
+  expect(atob(seen.content.find((c: any) => c.type === "image").data)).toBe("photo Blue oxford");
+  const named = await tool("describe_clothes", { items: [{ id: shirt, name: "Blue oxford shirt", colors: ["Light blue"], dress: 3, warmth: 1, fabric: "Cotton oxford", category: "shirts", hex: "#000000" }, { id: "nope", name: "x" }] });
+  expect(named.data).toEqual({ updated: ["Blue oxford shirt"], notFound: ["nope"] });
+  all = await load();
+  expect(all.items.find((i: any) => i.id === shirt)).toMatchObject({ name: "Blue oxford shirt", detailed: true, hex: "#23395d" });
+  expect((await raw("view_clothes")).content.filter((c: any) => c.type === "image")).toHaveLength(4);
+  expect((await raw("view_clothes", { ids: [shirt] })).content.filter((c: any) => c.type === "image")).toHaveLength(1);
+
+  // Claude sends an outfit; a second send replaces the first; a bad one is refused with a reason
+  expect((await tool("send_outfit", { date: "2026-12-30", outfits: [{ name: "Oxford and chinos", tip: "Roll the sleeves", items: [shirt, chinos, boots, "gone"] }] })).data.sent).toBe(1);
+  await tool("send_outfit", { date: "2026-12-30", outfits: [{ name: "Grey over blue", items: [shirt, knit, jeans, boots] }] });
+  all = await load();
+  expect(all.outfits.map((o: any) => [o.kind, o.name, o.items.length])).toEqual([["sent", "Grey over blue", 4]]);
+  expect((await tool("send_outfit", { date: "2026-12-30", outfits: [{ name: "Two pants", items: [shirt, chinos, jeans] }] })).data).toMatch(/exactly one pair/);
+  expect((await tool("send_outfit", { date: "soon", outfits: [{ name: "x", items: [shirt, chinos] }] })).err).toBe(true);
+
+  // A trip keeps its outfits together with a packing list, and leaves Today's picks alone
+  await tool("send_outfit", { trip: { name: "Lisbon", from: "2027-02-10", to: "2027-02-16", extras: ["5 pairs of underwear"] }, outfits: [{ name: "Travel day", items: [knit, jeans, boots] }, { name: "Dinner", items: [shirt, chinos, boots] }] });
+  all = await load();
+  const trip = all.trips[0];
+  expect(all.outfits.filter((o: any) => o.trip === trip.id)).toHaveLength(2);
+  expect(all.outfits.filter((o: any) => o.kind === "sent")).toHaveLength(1);
+  await t.mutation(api.closet.pack, { appKey, id: trip.id, packed: [knit, knit, "5 pairs of underwear"] });
+  expect((await load()).trips[0].packed).toEqual([knit, "5 pairs of underwear"]);
+
+  // Wears: the app and Claude logging the same outfit the same day is one entry
+  const wear = await t.mutation(api.closet.saveWear, { appKey, date: "2026-12-29", items: [shirt, chinos, boots] });
+  expect((await tool("log_outfit", { date: "2026-12-29", items: [boots, shirt, chinos], feel: "Loved it", fits: [{ item: chinos, fit: "Tight" }, { item: jeans, fit: "Loose" }] })).data.id).toBe(wear);
+  expect((await tool("log_outfit", { date: "2026-12-29", items: ["gone"] })).err).toBe(true);
+  const closet = (await tool("get_closet")).data;
+  expect(closet.items.find((i: any) => i.id === chinos)).toMatchObject({ wears: 1, lastWorn: "2026-12-29", loved: 1, lastFitNote: "Tight" });
+  expect(closet.items[0].photo ?? closet.items[0].userId).toBeUndefined();
+
+  // Style: his words, inspiration he adds, and what Claude learns from it
+  await t.mutation(api.closet.saveSettings, { appKey, words: "American classics", city: { name: "Boston, MA", lat: 42.36, lon: -71.06 } });
+  const look = (await t.mutation(api.closet.addInspo, { appKey, photo: await store("look"), ratio: 0.75 })) as string;
+  expect((await raw("view_clothes", { inspiration: true })).content.filter((c: any) => c.type === "image")).toHaveLength(1);
+  await tool("teach_style", { inspiration: [{ id: look, title: "Soft Ivy", lessons: ["Trousers sit high"] }], guide: { summary: "Classics, worn soft.", do: ["Collar under a sweater"], avoid: [], colors: [{ name: "Navy", hex: "#23304A" }, { name: "Bad", hex: "red" }] } });
+  expect((await raw("view_clothes", { inspiration: true })).content.filter((c: any) => c.type === "image")).toHaveLength(0);
+  all = await load();
+  expect(all).toMatchObject({ words: "American classics", guide: { summary: "Classics, worn soft.", colors: [{ name: "Navy", hex: "#23304a" }] } });
+  expect((await tool("teach_style", {})).err).toBe(true);
+
+  // Thumbs: one vote per outfit, the last one counts, and Claude sees both kinds
+  await t.mutation(api.closet.vote, { appKey, items: [shirt, jeans, boots], up: true, mode: "home" });
+  await t.mutation(api.closet.vote, { appKey, items: [boots, shirt, jeans], up: false, mode: "home" });
+  const liked = await t.mutation(api.closet.vote, { appKey, items: [shirt, chinos, boots], up: true, mode: "made up" });
+  await expect(t.mutation(api.closet.vote, { appKey, items: [shirt], up: true })).rejects.toThrow(/two pieces/);
+  expect((await tool("get_closet")).data).toMatchObject({ thumbsUp: [{ items: [shirt, chinos, boots] }], thumbsDown: [{ items: [boots, shirt, jeans], for: "home" }] });
+  await t.mutation(api.closet.remove, { appKey, kind: "vote", id: liked as string });
+  expect((await load()).votes).toHaveLength(1);
+
+  // Every write moves rev; deleting a piece deletes its files and later wears still read
+  const rev = await t.query(api.closet.rev, { appKey });
+  await t.mutation(api.closet.removeItem, { appKey, id: shirt });
+  expect(await t.query(api.closet.rev, { appKey })).toBe(rev + 1);
+  expect(await t.run((ctx) => ctx.storage.get(s0.photo!))).toBeNull();
+  await t.mutation(api.closet.remove, { appKey, kind: "trip", id: trip.id });
+  all = await load();
+  expect(all.trips).toEqual([]);
+  expect(all.outfits.map((o: any) => o.kind)).toEqual(["sent"]);
+  // An id from another table is not accepted
+  await expect(t.mutation(api.closet.removeItem, { appKey, id: wear as string })).rejects.toThrow(/not found/);
 });

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-os-v5';
+const CACHE_NAME = 'life-os-v6';
 const ASSETS_TO_CACHE = [
   '/accountability-tracker/',
   '/accountability-tracker/index.html',
@@ -20,7 +20,8 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
-        keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))
+        // Only Life OS's own old caches: the Closet app (docs/closet/) keeps its own on this site
+        keys.filter((key) => key.startsWith('life-os-') && key !== CACHE_NAME).map((key) => caches.delete(key))
       );
     })
   );
