@@ -1,6 +1,6 @@
-// Closet: the data behind the Closet app (closet/, its own Home Screen app) and the connector's
+// Closet: the data behind the Closet app (docs/closet/, its own Home Screen app) and the connector's
 // closet tools (closetTools.ts). The app works without Claude: it stores photos, picks outfits with
-// plain rules (closet/rules.js) and logs what he wore. Claude is for when he asks.
+// plain rules (docs/closet/rules.js) and logs what he wore. Claude is for when he asks.
 import { query, mutation, action, internalQuery, internalMutation, internalAction, QueryCtx, MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { v } from "convex/values";
@@ -19,11 +19,11 @@ const settings = (ctx: QueryCtx) => ctx.db.query("closetSettings").withIndex("by
 async function touch(ctx: MutationCtx, patch: Record<string, any> = {}) {
   const row = await settings(ctx);
   if (row) await ctx.db.patch(row._id, { ...patch, rev: row.rev + 1 });
-  else await ctx.db.insert("closetSettings", { userId: DEFAULT_USER, rev: 1, words: "", nopes: [], ...patch });
+  else await ctx.db.insert("closetSettings", { userId: DEFAULT_USER, rev: 1, words: "", ...patch });
 }
 
 // A row by its id string, only from the table it should be in
-async function find<T extends "closetItems" | "closetWears" | "closetOutfits" | "closetTrips" | "closetInspo">(ctx: QueryCtx, table: T, id: string) {
+async function find<T extends "closetItems" | "closetWears" | "closetOutfits" | "closetVotes" | "closetTrips" | "closetInspo">(ctx: QueryCtx, table: T, id: string) {
   const real = ctx.db.normalizeId(table, id);
   const row = real ? await ctx.db.get(real) : null;
   if (!row) throw new Error("not found");
@@ -45,15 +45,16 @@ async function realItems(ctx: QueryCtx, ids: string[]) {
 }
 
 async function everything(ctx: QueryCtx) {
-  const [items, wears, outfits, trips, inspo, s] = await Promise.all([
+  const [items, wears, outfits, votes, trips, inspo, s] = await Promise.all([
     ctx.db.query("closetItems").withIndex("by_user", mine).collect(),
     ctx.db.query("closetWears").withIndex("by_user_date", mine).order("desc").take(1000),
     ctx.db.query("closetOutfits").withIndex("by_user", mine).collect(),
+    ctx.db.query("closetVotes").withIndex("by_user", mine).order("desc").take(1000),
     ctx.db.query("closetTrips").withIndex("by_user", mine).collect(),
     ctx.db.query("closetInspo").withIndex("by_user", mine).collect(),
     settings(ctx),
   ]);
-  return { items, wears, outfits, trips, inspo, settings: s };
+  return { items, wears, outfits, votes, trips, inspo, settings: s };
 }
 const plain = ({ _id, _creationTime, userId, ...rest }: any) => ({ id: _id as string, ...rest });
 
@@ -78,11 +79,11 @@ export const load = query({
       rev: s?.rev ?? 0,
       words: s?.words ?? "",
       guide: s?.guide ?? null,
-      nopes: s?.nopes ?? [],
       city: s?.city ?? null,
       items: await Promise.all(all.items.map(async (i) => ({ ...plain(i), photoUrl: await url(i.photo), cutUrl: await url(i.cut) }))),
       wears: all.wears.map(plain),
       outfits: all.outfits.map(plain),
+      votes: all.votes.map(plain),
       trips: all.trips.map(plain),
       inspo: await Promise.all(all.inspo.map(async (i) => ({ ...plain(i), photoUrl: await url(i.photo) }))),
     };
@@ -181,13 +182,18 @@ export const saveWear = mutation({
   },
 });
 
-export const saveOutfit = mutation({
-  args: { ...key, name: v.string(), tip: v.optional(v.string()), items: v.array(v.string()) },
-  handler: async (ctx, { appKey, ...a }) => {
+// One vote per outfit: a second thumb on the same pieces replaces the first
+export const vote = mutation({
+  args: { ...key, items: v.array(v.string()), up: v.boolean(), mode: v.optional(v.string()), name: v.optional(v.string()) },
+  handler: async (ctx, { appKey, up, ...a }) => {
     requireAppKey(appKey);
     const items = await realItems(ctx, a.items);
     if (items.length < 2) throw new Error("an outfit needs at least two pieces");
-    const id = await ctx.db.insert("closetOutfits", { userId: DEFAULT_USER, kind: "saved", name: text(a.name, 60) || "Outfit", tip: text(a.tip, 200) || undefined, items, createdAt: now() });
+    const same = [...items].sort().join();
+    const row = { items, up, mode: ["home", "office", "walk", "out"].includes(a.mode ?? "") ? a.mode : undefined, name: text(a.name, 60) || undefined, createdAt: now() };
+    const old = (await ctx.db.query("closetVotes").withIndex("by_user", mine).collect()).find((o) => [...o.items].sort().join() === same);
+    if (old) await ctx.db.patch(old._id, row);
+    const id = old?._id ?? (await ctx.db.insert("closetVotes", { userId: DEFAULT_USER, ...row }));
     await touch(ctx);
     return id;
   },
@@ -215,9 +221,9 @@ export const saveInspo = mutation({
   },
 });
 
-// Delete a wear, an outfit, a trip (with its outfits) or a piece of inspiration
+// Delete a wear, a vote, a trip (with its outfits) or a piece of inspiration
 export const remove = mutation({
-  args: { ...key, kind: v.union(v.literal("wear"), v.literal("outfit"), v.literal("trip"), v.literal("inspo")), id: v.string() },
+  args: { ...key, kind: v.union(v.literal("wear"), v.literal("vote"), v.literal("trip"), v.literal("inspo")), id: v.string() },
   handler: async (ctx, { appKey, kind, id }) => {
     requireAppKey(appKey);
     if (kind === "inspo") {
@@ -229,7 +235,7 @@ export const remove = mutation({
       for (const o of await ctx.db.query("closetOutfits").withIndex("by_user", mine).collect()) if (o.trip === row._id) await ctx.db.delete(o._id);
       await ctx.db.delete(row._id);
     } else {
-      const row = await find(ctx, kind === "wear" ? "closetWears" : "closetOutfits", id);
+      const row = await find(ctx, kind === "wear" ? "closetWears" : "closetVotes", id);
       await ctx.db.delete(row._id);
     }
     await touch(ctx);
@@ -247,14 +253,12 @@ export const pack = mutation({
 });
 
 export const saveSettings = mutation({
-  args: { ...key, words: v.optional(v.string()), city: v.optional(v.object({ name: v.string(), lat: v.number(), lon: v.number() })), nope: v.optional(v.array(v.string())) },
-  handler: async (ctx, { appKey, words, city, nope }) => {
+  args: { ...key, words: v.optional(v.string()), city: v.optional(v.object({ name: v.string(), lat: v.number(), lon: v.number() })) },
+  handler: async (ctx, { appKey, words, city }) => {
     requireAppKey(appKey);
-    const s = await settings(ctx);
     await touch(ctx, {
       ...(words !== undefined ? { words: words.trim().slice(0, 4000) } : {}),
       ...(city ? { city: { ...city, name: text(city.name, 80) } } : {}),
-      ...(nope && nope.length > 1 ? { nopes: [...(s?.nopes ?? []), nope.slice(0, 6)].slice(-100) } : {}),
     });
   },
 });
@@ -286,8 +290,8 @@ export const forClaude = internalQuery({
         return { id: _id as string, ...rest, hasPhoto: !!photo, wears: w?.times ?? 0, ...(w ? { lastWorn: w.last, loved: w.loved, off: w.off, ...(w.fit ? { lastFitNote: w.fit } : {}) } : {}) };
       }),
       recentlyWorn: all.wears.slice(0, 14).map((w) => ({ date: w.date, items: w.items, ...(w.feel ? { feel: w.feel } : {}) })),
-      turnedDown: (s?.nopes ?? []).slice(-30),
-      savedOutfits: all.outfits.filter((o) => o.kind === "saved").map((o) => ({ name: o.name, items: o.items })),
+      thumbsUp: all.votes.filter((o) => o.up).slice(0, 40).map((o) => ({ items: o.items, ...(o.mode ? { for: o.mode } : {}) })),
+      thumbsDown: all.votes.filter((o) => !o.up).slice(0, 40).map((o) => ({ items: o.items, ...(o.mode ? { for: o.mode } : {}) })),
       trips: all.trips.map((t) => ({ id: t._id as string, name: t.name, from: t.from, to: t.to })),
       style: {
         hisOwnWords: s?.words ?? "",

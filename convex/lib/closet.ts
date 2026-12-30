@@ -1,5 +1,5 @@
 // Closet vocabulary and clean-up, shared by the app's functions (closet.ts) and the connector
-// (closetTools.ts). The app keeps its own copy of CATEGORIES and the defaults in closet/rules.js:
+// (closetTools.ts). The app keeps its own copy of CATEGORIES and the defaults in docs/closet/rules.js:
 // change both together (tests/closet.test.mjs compares them).
 
 export const CATEGORIES = ["T-shirts", "Shirts", "Knitwear", "Jackets", "Blazers", "Trousers", "Jeans", "Shorts", "Shoes", "Accessories"];

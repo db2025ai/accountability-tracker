@@ -6538,7 +6538,7 @@ class LifeOS {
         document.getElementById('enableRemindersBtn').addEventListener('click', () => this.toggleReminders());
         document.getElementById('testReminderBtn').addEventListener('click', () => this.sendTestReminder());
 
-        // The Closet app (closet/) is installed separately, so it needs the key pasted in once
+        // The Closet app (docs/closet/) is installed separately, so it needs the key pasted in once
         document.getElementById('copyAppKeyBtn').addEventListener('click', async (e) => {
             const btn = e.currentTarget;
             const saved = localStorage.getItem('lifeOS_appKey');

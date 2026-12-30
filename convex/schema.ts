@@ -285,15 +285,25 @@ export default defineSchema({
     createdAt: v.string(),
   }).index("by_user_date", ["userId", "date"]),
 
-  // Outfits: saved by him, or sent by Claude. A trip is a group of outfits with a packing list.
+  // Outfits Claude sent. A trip is a group of outfits with a packing list.
   closetOutfits: defineTable({
     userId: v.string(),
-    kind: v.string(), // saved | sent | trip
+    kind: v.string(), // sent | trip
     name: v.string(),
     tip: v.optional(v.string()),
     items: v.array(v.string()),
     date: v.optional(v.string()), // the day a sent outfit is for
     trip: v.optional(v.string()), // the trip's id in closetTrips
+    createdAt: v.string(),
+  }).index("by_user", ["userId"]),
+
+  // Thumbs up and down on whole outfits. Up is also his saved list; the app learns from both.
+  closetVotes: defineTable({
+    userId: v.string(),
+    items: v.array(v.string()),
+    up: v.boolean(),
+    mode: v.optional(v.string()), // the kind of day it was suggested for: home | office | walk | out
+    name: v.optional(v.string()),
     createdAt: v.string(),
   }).index("by_user", ["userId"]),
 
@@ -320,14 +330,13 @@ export default defineSchema({
     createdAt: v.string(),
   }).index("by_user", ["userId"]),
 
-  // One row: his own words, the style guide, combinations he turned down, his city, and `rev`,
+  // One row: his own words, the style guide, his city, and `rev`,
   // which changes on every write so the app can check cheaply whether anything is new.
   closetSettings: defineTable({
     userId: v.string(),
     rev: v.number(),
     words: v.string(),
     guide: v.optional(v.object({ summary: v.string(), do: v.array(v.string()), avoid: v.array(v.string()), colors: v.array(v.object({ name: v.string(), hex: v.string() })) })),
-    nopes: v.array(v.array(v.string())),
     city: v.optional(v.object({ name: v.string(), lat: v.number(), lon: v.number() })),
   }).index("by_user", ["userId"]),
 });

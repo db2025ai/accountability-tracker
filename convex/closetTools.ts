@@ -18,10 +18,10 @@ export const closetTools: Tool[] = [
     name: "get_closet",
     description:
       "Everything in Daniel's closet: each piece with its id, type, colors, dressiness (1 lounge to 5 formal), warmth (1 light to 3 warm), condition, wear count and last fit note, " +
-      "plus recent outfits, combinations he turned down, saved outfits, his style in his own words, his style guide, inspiration and his city. " +
+      "plus recent outfits, outfits he gave a thumbs up or down (look for what they have in common), his style in his own words, his style guide, inspiration and his city. " +
       "Call this first for any question about his clothes. To choose an outfit: exactly one pair of pants or shorts, one to three pieces on top, one pair of shoes if he owns a suitable pair. " +
       "Check the weather for his city and his calendar for the day. Working from home means a button-down or nice sweater with pants, no jacket. His own words outrank the guide, and the guide outranks inspiration. " +
-      "Don't repeat a recent outfit or one he turned down, favor good pieces he rarely wears, and skip anything marked Time to replace.",
+      "Don't repeat a recent outfit or a thumbs down, favor good pieces he rarely wears, and skip anything marked Time to replace.",
     inputSchema: { type: "object", properties: { includeRetired: { type: "boolean" } } },
     run: (ctx, a) => ctx.runQuery(internal.closet.forClaude, { includeRetired: a?.includeRetired === true }),
   },

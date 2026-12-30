@@ -1,17 +1,15 @@
 # Closet
 
-A separate Home Screen app served at `/accountability-tracker/closet/`. Plain HTML, CSS and JavaScript.
+A separate Home Screen app served at `/accountability-tracker/closet/`. Plain HTML, CSS and JavaScript, with no build step: this folder is both the source and what GitHub Pages serves.
 
 - `index.html`, `app.css`, `app.js`: the app
-- `rules.js`: how outfits are chosen (no AI). Also runs in Node for the tests
+- `rules.js`: how outfits are chosen: reads his plans, learns from his thumbs (no AI). Also runs in Node for the tests
 - `cutout.js`: removes photo backgrounds on the device
 - `zip.js`: "Download everything"
 - `sw.js`, `manifest.json`, icons: Home Screen install and offline opening
 - `backup.gs`, `BACKUP.md`: nightly copy to Google Drive
 
-Edit here, then run `python3 build_docs.py`, which copies this folder to `docs/closet/`.
-
-## Third-party files (only in `docs/closet/vendor/`)
+## Third-party files (`vendor/`)
 
 | File | What | License | SHA-256 |
 |---|---|---|---|

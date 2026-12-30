@@ -1,5 +1,5 @@
 'use strict';
-/* Closet: his clothes, outfits made from them with plain rules (rules.js), and what he wore.
+/* Closet: his clothes, outfits for the day he describes, made with plain rules that learn from his thumbs (rules.js), and what he wore.
    Data lives in Convex (convex/closet.ts) with the same app key as Life OS. Nothing here needs
    Claude; when he asks Claude, its picks arrive through the same data. */
 (() => {
@@ -15,10 +15,10 @@ const plus = n => { const d = new Date(); d.setHours(12, 0, 0, 0); d.setDate(d.g
 const day = (s, o = { weekday: 'short', month: 'short', day: 'numeric' }) => new Date(s + 'T12:00').toLocaleDateString(undefined, o);
 
 /* ---------- state ---------- */
-const EMPTY = { rev: -1, words: '', guide: null, nopes: [], city: null, items: [], wears: [], outfits: [], trips: [], inspo: [] };
-let key = store.get('closet_appKey') || store.get('lifeOS_appKey') || '', D = { ...EMPTY }, ready = false, history = R.history([]);
-const UI = { tab: 'today', when: new Date().getHours() >= 18 ? 1 : 0, mode: 'home', now: {}, keep: new Set(), seen: [], cat: 'All', sort: 'new', trip: '', open: {} };
-let weather = null, adding = null, lanes = null;
+const EMPTY = { rev: -1, words: '', guide: null, votes: [], city: null, items: [], wears: [], outfits: [], trips: [], inspo: [] };
+let key = store.get('closet_appKey') || store.get('lifeOS_appKey') || '', D = { ...EMPTY }, ready = false, history = R.history([]), learned = R.learn([], [], []);
+const UI = { tab: 'today', when: new Date().getHours() >= 18 ? 1 : 0, mode: 'home', plan: null, picks: null, tune: -1, now: {}, keep: new Set(), seen: [], around: '', cat: 'All', sort: 'new', trip: '', open: {} };
+let weather = null, adding = null;
 
 /* ---------- server ---------- */
 class Refused extends Error {}
@@ -30,7 +30,7 @@ const call = async (kind, path, args = {}) => {
   if (/Unauthorized/.test(why)) throw new Refused();
   throw new Error(why);
 };
-const take = d => { D = { ...EMPTY, ...d }; history = R.history(D.wears); store.set('closet_data', JSON.stringify(D)); };
+const take = d => { D = { ...EMPTY, ...d }; history = R.history(D.wears); learned = R.learn(D.votes, D.wears, D.items); store.set('closet_data', JSON.stringify(D)); };
 let loading = 0;
 /* Reads can overlap (a photo uploading while he sorts another), so an older answer never replaces a newer one */
 const load = async () => { loading++; try { const d = await call('query', 'load'); if (!ready || d.rev >= D.rev) { take(d); ready = true; draw(); } } finally { loading--; } };
@@ -44,7 +44,8 @@ const change = async (path, args, quiet) => {
   finally { busyWrites--; }
 };
 const upload = async blob => { const r = await fetch(await call('mutation', 'uploadUrl'), { method: 'POST', headers: { 'Content-Type': blob.type }, body: blob }); if (!r.ok) throw new Error('upload'); return (await r.json()).storageId; };
-const toast = (t, ms = 4000) => { const e = $('toast'); e.textContent = t; try { e.hidePopover(); e.showPopover(); } catch { /* old browser */ } clearTimeout(toast.t); toast.t = setTimeout(() => { try { e.hidePopover(); } catch { /* gone */ } }, ms); };
+let undo = null;
+const toast = (t, ms = 4000, back) => { const e = $('toast'); undo = back || null; e.innerHTML = `<span>${esc(t)}</span>${back ? '<button data-a="undo">Undo</button>' : ''}`; try { e.hidePopover(); e.showPopover(); } catch { /* old browser */ } clearTimeout(toast.t); toast.t = setTimeout(() => { try { e.hidePopover(); } catch { /* gone */ } }, ms); };
 
 /* ---------- lookups ---------- */
 const byId = id => D.items.find(i => i.id === id), kept = ids => (ids || []).map(byId).filter(Boolean), live = () => D.items.filter(i => !i.retired);
@@ -61,7 +62,7 @@ const getWeather = async () => {
     const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${c.lat}&longitude=${c.lon}&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&temperature_unit=fahrenheit&timezone=auto&forecast_days=3`), j = await r.json(), d = j.daily;
     const days = Object.fromEntries(d.time.map((t, i) => [t, { high: Math.round(d.temperature_2m_max[i]), low: Math.round(d.temperature_2m_min[i]), wet: d.precipitation_probability_max[i] >= 50 }]));
     const was = JSON.stringify(weather); weather = days; store.set('closet_weather', JSON.stringify({ city: c.name, at: Date.now(), days }));
-    if (was !== JSON.stringify(days) && UI.tab === 'today' && !$('sheet').open) draw();
+    if (was !== JSON.stringify(days) && UI.tab === 'today' && !$('sheet').open) { if (!UI.touched && UI.tune < 0) UI.picks = null; draw(); }
   } catch { /* the rules work without it */ }
 };
 const setCity = async name => {
@@ -71,21 +72,51 @@ const setCity = async name => {
 };
 const STATES = Object.fromEntries('AL Alabama,AK Alaska,AZ Arizona,AR Arkansas,CA California,CO Colorado,CT Connecticut,DE Delaware,FL Florida,GA Georgia,HI Hawaii,ID Idaho,IL Illinois,IN Indiana,IA Iowa,KS Kansas,KY Kentucky,LA Louisiana,ME Maine,MD Maryland,MA Massachusetts,MI Michigan,MN Minnesota,MS Mississippi,MO Missouri,MT Montana,NE Nebraska,NV Nevada,NH New Hampshire,NJ New Jersey,NM New Mexico,NY New York,NC North Carolina,ND North Dakota,OH Ohio,OK Oklahoma,OR Oregon,PA Pennsylvania,RI Rhode Island,SC South Carolina,SD South Dakota,TN Tennessee,TX Texas,UT Utah,VT Vermont,VA Virginia,WA Washington,WV West Virginia,WI Wisconsin,WY Wyoming'.split(',').map(s => [s.slice(0, 2), s.slice(3)]));
 
-/* ---------- choosing an outfit ---------- */
-const preset = () => R.PRESETS.find(p => p.id === UI.mode) || R.PRESETS[0];
-const context = () => ({ items: live().filter(i => i.name !== NEW), preset: preset(), weather: weather?.[plus(UI.when)] || null, date: plus(UI.when), history, nopes: D.nopes });
-const sent = () => D.outfits.filter(o => o.kind === 'sent' && o.date === plus(UI.when) && kept(o.items).length > 1);
-const split = ids => { const l = kept(ids), pants = l.find(i => R.PANTS.includes(i.category)), shoes = l.find(i => i.category === 'Shoes'), up = l.filter(i => R.TOPS.includes(i.category) || R.LAYERS.includes(i.category)).sort((a, b) => ORDER.indexOf(a.category) - ORDER.indexOf(b.category)); return { layer: up.length > 1 ? up[0] : null, top: up[up.length - 1] || null, pants, shoes: shoes || null, extra: up.slice(1, -1) }; };
+/* ---------- choosing outfits ---------- */
 const ORDER = ['Jackets', 'Blazers', 'Knitwear', 'Shirts', 'T-shirts'];
-const wearing = () => { const o = sentNow(); return o ? kept(o.items).map(i => i.id) : LANES.map(k => UI.now[k]).filter(Boolean); };
-const sentNow = () => { const o = D.outfits.find(x => 'sent:' + x.id === UI.mode); if (!o) return null; const s = split(o.items); return LANES.every(k => (s[k]?.id || '') === (UI.now[k] || '')) ? o : null; };
+const split = ids => { const l = kept(ids), up = l.filter(i => ORDER.includes(i.category)).sort((a, b) => ORDER.indexOf(a.category) - ORDER.indexOf(b.category)); return { layer: up.length > 1 ? up[0] : null, top: up[up.length - 1] || null, pants: l.find(i => R.PANTS.includes(i.category)) || null, shoes: l.find(i => i.category === 'Shoes') || null }; };
+const idsOf = o => LANES.map(k => o[k]?.id).filter(Boolean), same = (a, b) => a.length === b.length && a.every(x => b.includes(x));
+const voteOf = ids => D.votes.find(v => same(v.items, ids));
+const sent = () => D.outfits.filter(o => o.kind === 'sent' && o.date === plus(UI.when) && kept(o.items).length > 1);
+const preset = id => R.PRESETS.find(p => p.id === id) || R.PRESETS[0];
+const context = P => ({ items: live().filter(i => i.name !== NEW), preset: P, weather: R.weatherFor(weather?.[plus(UI.when)] || null, P.evening), date: plus(UI.when), history, taste: learned, want: UI.plan?.want, avoid: UI.plan?.avoid });
+const slotOf = i => R.PANTS.includes(i.category) ? 'pants' : i.category === 'Shoes' ? 'shoes' : R.TOPS.includes(i.category) ? 'top' : R.LAYERS.includes(i.category) ? 'layer' : '';
+/* Fresh outfits for one kind of day, as cards. Never repeats one already shown. */
+const make = (P, n, label) => {
+  const i = byId(UI.around || UI.plan?.piece?.id || ''), k = i && slotOf(i), keep = k ? { [k]: i } : {};
+  return R.suggest(context(P), n, keep, UI.seen).map(o => { UI.seen.push(R.keyOf(o)); return { ids: idsOf(o), P, label }; });
+};
+const fill = () => {
+  UI.seen = []; UI.tune = -1; UI.touched = false;
+  if (UI.mode === 'claude') { UI.picks = sent().map(o => ({ ids: kept(o.items).map(i => i.id), P: preset('out'), label: o.name, tip: o.tip })); return; }
+  const o = UI.mode === 'plan' ? R.occasions(UI.plan.plans) : [];
+  UI.picks = o.length > 1 ? o.flatMap((P, n) => make(P, o.length === 2 ? 2 : n ? 1 : 2, P.name)) : make(o[0] || preset(UI.mode), 3);
+};
+const more = () => { const o = UI.mode === 'plan' ? R.occasions(UI.plan.plans) : [], P = o[0] || preset(UI.mode === 'claude' ? 'home' : UI.mode); UI.picks.push(...make(P, 3, o.length > 1 ? P.name : '')); };
+/* What he said (typed, or dictated): remembered for the day, so reopening the app keeps it */
+const hear = text => {
+  const p = R.readPlan(text, live()); UI.plan = { ...p, text }; UI.around = ''; if (p.tomorrow) UI.when = 1;
+  UI.mode = p.plans.length || p.want.length || p.avoid.length || p.piece ? 'plan' : UI.mode === 'plan' || UI.mode === 'claude' ? 'home' : UI.mode;
+  store.set('closet_plan', JSON.stringify({ date: plus(UI.when), text })); UI.missed = UI.mode !== 'plan'; fill(); draw(); scrollCards(0);
+};
+const scrollCards = n => { const e = document.querySelector('.cards'); e?.children[n]?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); };
+const wearing = () => LANES.map(k => UI.now[k]).filter(Boolean);
 const setNow = o => { UI.now = Object.fromEntries(LANES.map(k => [k, o?.[k]?.id || ''])); };
-const choose = (mode, fresh) => {
-  UI.mode = mode; if (fresh) { UI.keep.clear(); UI.seen = []; }
-  const o = D.outfits.find(x => 'sent:' + x.id === mode);
-  if (o) { setNow(split(o.items)); return; }
-  const keep = Object.fromEntries([...UI.keep].map(k => [k, byId(UI.now[k]) || null])), p = R.pick(context(), keep, UI.seen);
-  if (p) { setNow(p); UI.seen = [...UI.seen, R.keyOf(p)].slice(-24); }
+
+/* ---------- the microphone ----------
+   Speech recognition is unreliable in iPhone Home Screen apps (it can start and never answer), so it gets a few
+   seconds. If nothing comes back, this device switches to the keyboard, whose own mic always works. */
+const Speech = window.SpeechRecognition || window.webkitSpeechRecognition; let ear = null;
+const listen = () => {
+  const box = $('i-plan'); if (ear) { ear.stop(); return; }
+  if (!Speech || store.get('closet_mic') === 'keyboard') { box.focus(); toast('Tap the microphone on your keyboard'); return; }
+  let got = '', timer = 0; const done = why => { clearTimeout(timer); const e = ear; ear = null; $('mic')?.classList.remove('on'); if (!e) return; try { e.abort(); } catch { /* ended */ } if (got) { hear(got); return; } if (why === 'quiet') { toast('Didn’t catch that. Try again.'); return; } store.set('closet_mic', 'keyboard'); toast('This phone won’t listen here. Tap the box, then the microphone on your keyboard.', 6000); };
+  try {
+    ear = new Speech(); ear.lang = navigator.language || 'en-US'; ear.interimResults = true; ear.continuous = false;
+    ear.onresult = e => { got = [...e.results].map(x => x[0].transcript).join(' ').trim(); if ($('i-plan')) $('i-plan').value = got; clearTimeout(timer); timer = setTimeout(() => done(), 2500); };
+    ear.onerror = e => done(e.error === 'no-speech' ? 'quiet' : 'blocked'); ear.onend = () => { if (ear) done(got ? '' : 'quiet'); };
+    timer = setTimeout(() => done('blocked'), 9000); ear.start(); $('mic').classList.add('on');
+  } catch { done('blocked'); if (!store.get('closet_mic')) store.set('closet_mic', 'keyboard'); }
 };
 
 /* ---------- photos ---------- */
@@ -111,11 +142,12 @@ const addPhotos = async files => {
 /* ---------- pieces of the page ---------- */
 const src = i => i.useOriginal || !i.cutUrl ? i.photoUrl : i.cutUrl, isRaw = i => i.useOriginal || !i.cutUrl;
 const im = (u, alt = '', cls = '', lazy = true) => u ? `<img src="${esc(u)}" alt="${esc(alt)}"${cls ? ` class="${cls}"` : ''}${lazy ? ' loading="lazy"' : ''} draggable="false">` : '';
-const H = 1.12, AREA = { up: .215, lo: .2, short: .15, sh: .075, ac: .035 };
+const AREA = { up: .215, lo: .2, short: .15, sh: .075, ac: .035 };
 /* A flat lay. Every piece gets an area that suits its role, so a wide sweater and a narrow shirt read at the same scale. */
-const board = (ids, tag = 'span') => {
+const board = (ids, tag = 'span', H = 1.12) => {
+  const grow = Math.min(1.3, Math.sqrt(H / 1.12) * 1.06 ** (H > 1.12)), Y = H / 1.12; /* taller frame, bigger pieces, same arrangement */
   const l = kept(ids), up = l.filter(i => ORDER.includes(i.category)).sort((a, b) => ORDER.indexOf(a.category) - ORDER.indexOf(b.category)).slice(0, 3), lo = l.find(i => R.PANTS.includes(i.category)), sh = l.find(i => i.category === 'Shoes'), ac = l.filter(i => i.category === 'Accessories').slice(0, 2), B = [], U = up.length;
-  const add = (i, area, cx, cy, mw = .62, mh = .72) => { const k = isRaw(i) ? .8 : Math.min(2.6, Math.max(.25, Number(i.ratio) || .8)); let w = Math.sqrt(area * k), h = w / k; const f = Math.min(1, mw / w, mh / h), m = .035; w *= f; h *= f; cx = Math.max(w / 2 + m, Math.min(1 - w / 2 - m, cx)); cy = Math.max(h / 2 + m, Math.min(H - h / 2 - m, cy)); B.push([i, (cx - w / 2) * 100, (cy - h / 2) / H * 100, w * 100, h / H * 100]); };
+  const add = (i, area, cx, cy, mw = .62, mh = .72) => { const k = isRaw(i) ? .8 : Math.min(2.6, Math.max(.25, Number(i.ratio) || .8)); cy *= Y; let w = Math.sqrt(area * grow * k), h = w / k; const f = Math.min(1, mw / w, mh / h), m = .035; w *= f; h *= f; cx = Math.max(w / 2 + m, Math.min(1 - w / 2 - m, cx)); cy = Math.max(h / 2 + m, Math.min(H - h / 2 - m, cy)); B.push([i, (cx - w / 2) * 100, (cy - h / 2) / H * 100, w * 100, h / H * 100]); };
   if (lo) add(lo, lo.category === 'Shorts' ? AREA.short : AREA.lo, U ? .76 : .5, sh ? .4 : .54, .42, sh ? .7 : .9); if (sh) add(sh, AREA.sh, .77, .93, .36, .3);
   const ys = { 1: [.42], 2: [.3, .79], 3: [.24, .6, .92] }[U] || [], k = { 1: 1.15, 2: 1, 3: .72 }[U] || 1;
   [...up].reverse().forEach((i, n) => add(i, AREA.up * k, U === 1 ? .32 : .31, ys[U - 1 - n], lo ? .6 : .8, U === 1 ? .8 : .56));
@@ -128,17 +160,27 @@ const opts = (l, v, a, x = '') => `<div class="opts">${l.map(t => `<button data-
 const fold = (k, t, h) => `<details class="fold" data-k="${k}"${UI.open[k] ? ' open' : ''}><summary>${t}</summary><div class="stack">${h}</div></details>`;
 const starter = () => `<div class="stack" style="gap:20px"><div class="board" style="max-width:460px">${[[4, 6, 46, 42, 'A button-down'], [4, 52, 46, 42, 'A nice sweater'], [54, 6, 42, 60, 'Pants you like'], [54, 71, 42, 23, 'Shoes']].map(([x, y, w, h, t]) => `<button data-a="add" class="slot" style="left:${x}%;top:${y}%;width:${w}%;height:${h}%">${t}</button>`).join('')}</div><h2>${live().length ? 'Add a top and pants to begin' : 'Start with ten pieces you like'}</h2><button class="btn" data-a="add">Add photos</button><p class="soft">One piece per photo, in daylight.</p></div>`;
 
+const svg = d => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const THUMB = '<path d="M7 11v9H4v-9zM7 11l4-8c1.6 0 2.6 1.1 2.4 2.7L12.8 9H18a2 2 0 0 1 2 2.3l-1.1 7A2 2 0 0 1 17 20H7"/>';
+const ICON = { up: svg(THUMB), down: svg(`<g transform="rotate(180 12 12)">${THUMB}</g>`), mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>') };
 const V = {
   today() {
-    const w = weather?.[plus(UI.when)], s = sent(), top = `<div class="head">${opts(['Today', 'Tomorrow'], UI.when ? 'Tomorrow' : 'Today', 'when')}<button class="temp" data-a="settings" aria-label="Weather and settings">${w ? `${w.high}° / ${w.low}°` : D.city ? '' : 'Set city'}</button></div>`;
+    const w = weather?.[plus(UI.when)], top = `<div class="head">${opts(['Today', 'Tomorrow'], UI.when ? 'Tomorrow' : 'Today', 'when')}<button class="temp" data-a="settings" aria-label="Weather and settings">${w ? `${w.high}° / ${w.low}°` : D.city ? '' : 'Set city'}</button></div>`;
     if (!canDress()) return `${top}${starter()}`;
-    const rows = lanes = R.rows(context()), o = sentNow();
+    if (UI.tune >= 0) return this.tune(top);
+    const lost = UI.missed && UI.mode !== 'claude' && UI.mode !== 'plan', a = byId(UI.around), heard = UI.plan ? UI.plan.plans.map(p => p.name).join(', ') : '', shown = heard ? heard.charAt(0).toUpperCase() + heard.slice(1) : '';
+    const claude = askClaude(`What should I wear ${UI.when ? 'tomorrow' : 'today'}?${UI.plan ? ` My plans: ${UI.plan.text}.` : ''} Check my closet, the weather and my calendar, then send your picks to my Closet app.`, 'Ask Claude', '');
+    return `${top}<form id="plan" class="say-it"><input id="i-plan" class="line" enterkeyhint="go" autocomplete="off" maxlength="300" placeholder="What’s the plan ${UI.when ? 'tomorrow' : 'today'}?" aria-label="Your plans" value="${esc(UI.plan?.text || '')}"><button type="button" id="mic" data-a="mic" aria-label="Speak">${ICON.mic}</button></form>
+    <div class="cats" id="modes">${sent().length ? `<button data-a="mode" data-v="claude" aria-pressed="${UI.mode === 'claude'}">From Claude</button>` : ''}${UI.plan && (shown || UI.mode === 'plan') ? `<button data-a="mode" data-v="plan" aria-pressed="${UI.mode === 'plan'}">${esc(shown || 'Your plan')}</button>` : ''}${R.PRESETS.map(p => `<button data-a="mode" data-v="${p.id}" aria-pressed="${UI.mode === p.id && !a}">${p.name}</button>`).join('')}${claude}</div>
+    ${a || lost ? `<p class="soft small note">${a ? `Built around your ${esc(a.name.charAt(0).toLowerCase() + a.name.slice(1))}` : 'I didn’t recognize those plans. Pick a day above, or ask Claude.'}</p>` : ''}
+    <div class="cards">${UI.picks.map((p, n) => { const v = voteOf(p.ids); return `<article class="card-o" data-n="${n}">${board(p.ids, 'span', Math.max(.95, Math.min(1.65, (innerHeight - 330) / (Math.min(innerWidth, 560) - 66))))}<div class="under"><p>${p.label ? `<b>${esc(p.label.charAt(0).toUpperCase() + p.label.slice(1))}</b> ` : ''}<span class="soft">${esc(p.tip || '')}</span></p><div class="acts"><button class="thumb" data-a="thumb" data-n="${n}" data-v="down" aria-label="Not for me" aria-pressed="${v?.up === false}">${ICON.down}</button><button class="thumb" data-a="thumb" data-n="${n}" data-v="up" aria-label="I like this" aria-pressed="${v?.up === true}">${ICON.up}</button><button class="lk" data-a="tune" data-n="${n}">Fine-tune</button><button class="btn" data-a="wear" data-n="${n}">Wear</button></div></div></article>`; }).join('')}<button class="card-o more" data-a="more">More outfits</button></div>`;
+  },
+  tune(top) {
+    const p = UI.picks[UI.tune], rows = R.rows(context(p.P));
     for (const k of LANES) { const i = byId(UI.now[k]); if (i && !rows[k].some(x => x?.id === i.id)) rows[k] = [i, ...rows[k]]; if (k === 'layer' && !UI.now.layer && !rows.layer.includes(null)) rows.layer.push(null); }
-    const show = LANES.filter(k => rows[k].some(Boolean));
-    return `${top}<div class="cats" id="modes">${s.map(x => `<button data-a="mode" data-v="sent:${esc(x.id)}" aria-pressed="${UI.mode === 'sent:' + x.id}">${esc(x.name)}</button>`).join('')}${R.PRESETS.map(p => `<button data-a="mode" data-v="${p.id}" aria-pressed="${UI.mode === p.id}">${p.name}</button>`).join('')}${askClaude(`What should I wear ${UI.when ? 'tomorrow' : 'today'}? Check my closet, the weather and my calendar, then send your pick to my Closet app.`, 'Ask Claude', '')}</div>
-    <div class="lanes">${show.map(k => `<div class="lane" data-k="${k}" aria-label="${k}">${rows[k].map(i => i ? `<button data-a="lane" data-id="${esc(i.id)}" class="${UI.now[k] === i.id ? 'on' : ''}${UI.keep.has(k) && UI.now[k] === i.id ? ' keep' : ''}" aria-label="${esc(i.name)}">${im(src(i), '', isRaw(i) ? 'raw' : '', false)}</button>` : `<button data-a="lane" data-id="" class="none${UI.now[k] ? '' : ' on'}${UI.keep.has(k) && !UI.now[k] ? ' keep' : ''}">No layer</button>`).join('')}</div>`).join('')}</div>
-    ${o?.tip ? `<div class="cap"><p>${esc(o.tip)}</p></div>` : ''}
-    <div class="acts"><button class="btn" data-a="shuffle">Shuffle</button><button class="lk" data-a="nope">Not this</button><button class="lk" data-a="save">Save</button><button class="lk" data-a="wear">Wear</button></div>`;
+    return `<div class="head"><span class="soft">Swipe a row to change it</span><button class="lk" data-a="tuned">Done</button></div>
+    <div class="lanes">${LANES.filter(k => rows[k].some(Boolean)).map(k => `<div class="lane" data-k="${k}" aria-label="${k}">${rows[k].map(i => i ? `<button data-a="lane" data-id="${esc(i.id)}" class="${UI.now[k] === i.id ? 'on' : ''}${UI.keep.has(k) && UI.now[k] === i.id ? ' keep' : ''}" aria-label="${esc(i.name)}">${im(src(i), '', isRaw(i) ? 'raw' : '', false)}</button>` : `<button data-a="lane" data-id="" class="none${UI.now[k] ? '' : ' on'}${UI.keep.has(k) && !UI.now[k] ? ' keep' : ''}">No layer</button>`).join('')}</div>`).join('')}</div>
+    <div class="acts"><button class="lk" data-a="shuffle">Shuffle</button><button class="btn" data-a="tuned">Use this</button></div>`;
   },
   closet() {
     const l = live(), old = D.items.filter(i => i.retired), un = l.filter(i => i.name === NEW), plain = l.filter(i => !i.detailed && i.name !== NEW).length, cats = ['All', ...R.CATEGORIES.filter(c => l.some(i => i.category === c)), ...(old.length ? ['Retired'] : [])];
@@ -151,19 +193,19 @@ const V = {
     <div class="grid">${show.map(i => piece(i, { s: n[i.id] || UI.sort !== 'new' ? worn(n[i.id]) : '', b: i.name === NEW ? 'To sort' : '' })).join('')}</div>` : adding ? '' : starter()}</section>`;
   },
   outfits() {
-    const saved = D.outfits.filter(o => o.kind === 'saved').sort((a, b) => a.createdAt < b.createdAt ? 1 : -1), trips = [...D.trips].sort((a, b) => (a.from || a.createdAt) < (b.from || b.createdAt) ? 1 : -1);
+    const liked = D.votes.filter(v => v.up && kept(v.items).length > 1), trips = [...D.trips].sort((a, b) => (a.from || a.createdAt) < (b.from || b.createdAt) ? 1 : -1);
     const top = live().map(i => [i, wears(i.id)]).filter(x => x[1]).sort((a, b) => b[1] - a[1]).slice(0, 5), idle = D.wears.length >= 10 ? live().filter(i => R.TOPS.concat(R.PANTS, R.LAYERS).includes(i.category) && (history.last[i.id] || i.createdAt.slice(0, 10)) < plus(-60)).slice(0, 6) : [];
     return `<h1>Outfits</h1><section><div class="head"><h2>Trips</h2>${askClaude('Help me pack for a trip from my closet. Ask me where, when and what I’m doing, then send the outfits to my Closet app.', 'Plan with Claude')}</div>${trips.map(t => {
       const outs = D.outfits.filter(o => o.trip === t.id), ids = [...new Set(outs.flatMap(o => o.items))].filter(byId), all = [...ids, ...t.extras], done = all.filter(x => t.packed.includes(x)).length, on = UI.trip === t.id;
       return `<article class="stack"><button data-a="trip" data-id="${esc(t.id)}" aria-expanded="${on}" class="head" style="width:100%;min-height:44px"><span style="font:400 24px/1.1 var(--serif)">${esc(t.name)}</span><span class="soft">${done} of ${all.length} packed</span></button>${on ? `${t.from ? `<p class="soft">${esc(day(t.from))}${t.to ? ' to ' + esc(day(t.to)) : ''}</p>` : ''}<div class="run">${outs.map(o => `<div class="stack tight">${board(o.items)}<h3>${esc(o.name)}</h3>${o.tip ? `<p class="soft">${esc(o.tip)}</p>` : ''}<div><button class="lk" data-a="wearit" data-id="${esc(o.id)}">Wear</button></div></div>`).join('')}</div><div class="rows">${all.map(x => `<button class="tick" data-a="pack" data-id="${esc(t.id)}" data-v="${esc(x)}" aria-pressed="${t.packed.includes(x)}">${esc(byId(x)?.name || x)}</button>`).join('')}</div><div><button class="lk" data-a="del" data-k="trip" data-id="${esc(t.id)}">Delete trip</button></div>` : ''}</article>`;
     }).join('')}</section>
-    ${saved.length ? `<section><h2>Saved</h2><div class="grid">${saved.map(o => `<button class="it" data-a="outfit" data-id="${esc(o.id)}">${board(o.items)}<span class="t">${esc(o.name)}</span></button>`).join('')}</div></section>` : ''}
+    ${liked.length ? `<section><h2>Liked</h2><div class="grid">${liked.map(o => `<button class="it" data-a="outfit" data-id="${esc(o.id)}">${board(o.items)}</button>`).join('')}</div></section>` : ''}
     <section><div class="head"><h2>Worn</h2><button class="lk" data-a="log">Log an outfit</button></div>${D.wears.length ? `<div class="rows">${D.wears.slice(0, 60).map(w => `<button data-a="worn" data-id="${esc(w.id)}"><span style="flex:none;width:56px">${board(w.items)}</span><span class="g">${esc(day(w.date))}</span><span class="soft small">${esc(w.feel || '')}</span></button>`).join('')}</div>` : ''}</section>
     ${top.length ? `<section><h2>Most worn</h2><div class="rows">${top.map(([i, n]) => `<button data-a="item" data-id="${esc(i.id)}">${mat(i, 'th')}<span class="g">${esc(i.name)}</span><span style="font:400 28px/1 var(--serif)">${n}</span></button>`).join('')}</div></section>` : ''}${idle.length ? `<section><h2>Not worn in 60 days</h2><div class="grid">${idle.map(i => piece(i)).join('')}</div></section>` : ''}`;
   },
   style() {
-    const g = D.guide, wall = [...D.inspo].sort((a, b) => a.createdAt < b.createdAt ? 1 : -1), fresh = wall.filter(i => !i.lessons.length).length;
-    return `<h1>Style</h1><div class="two"><section style="gap:24px">${g?.summary ? `<p class="say">${esc(g.summary)}</p>` : ''}${g?.colors?.length ? `<div class="sw">${g.colors.map(c => `<i title="${esc(c.name)}" style="background:${/^#[0-9a-f]{6}$/i.test(c.hex) ? c.hex : '#ccc'}"></i>`).join('')}</div>` : ''}<div>${g ? fold('guide', 'Guide', [['Do', g.do], ['Avoid', g.avoid]].filter(x => x[1].length).map(([t, l]) => `<h3>${t}</h3><ul class="rule">${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`).join('')) : ''}${fold('words', 'In your own words', `<textarea class="line" id="i-words" style="min-height:220px" maxlength="4000" aria-label="In your own words">${esc(UI.words ?? D.words)}</textarea><div><button class="lk" data-a="words">Save</button></div>`)}</div></section>
+    const g = D.guide, L = R.patterns(learned, live()), votes = D.votes.length, wall = [...D.inspo].sort((a, b) => a.createdAt < b.createdAt ? 1 : -1), fresh = wall.filter(i => !i.lessons.length).length;
+    return `<h1>Style</h1><div class="two"><section style="gap:24px">${g?.summary ? `<p class="say">${esc(g.summary)}</p>` : ''}${g?.colors?.length ? `<div class="sw">${g.colors.map(c => `<i title="${esc(c.name)}" style="background:${/^#[0-9a-f]{6}$/i.test(c.hex) ? c.hex : '#ccc'}"></i>`).join('')}</div>` : ''}<div>${g ? fold('guide', 'Guide', [['Do', g.do], ['Avoid', g.avoid]].filter(x => x[1].length).map(([t, l]) => `<h3>${t}</h3><ul class="rule">${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`).join('')) : ''}${fold('learned', 'What it’s learned', L.like.length || L.skip.length ? [['You like', L.like], ['You skip', L.skip]].filter(x => x[1].length).map(([t, l]) => `<h3>${t}</h3><ul class="rule">${l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`).join('') : `<p class="soft">${votes ? 'A few more thumbs up and down first.' : 'Give outfits a thumbs up or down, and patterns show up here.'}</p>`)}${fold('words', 'In your own words', `<textarea class="line" id="i-words" style="min-height:220px" maxlength="4000" aria-label="In your own words">${esc(UI.words ?? D.words)}</textarea><div><button class="lk" data-a="words">Save</button></div>`)}</div></section>
     <section><div class="head"><h2>Inspiration</h2><button class="lk" data-a="inspphoto">Add photos</button></div><div class="lks"><button class="lk" data-a="inspref">Add a link or idea</button>${fresh ? askClaude('Study the new inspiration in my closet, save what you learn, and update my style guide. Tell me what you changed.', `Ask Claude to study ${fresh} new`) : ''}</div>${wall.length ? `<div class="wall">${wall.map(i => `<button data-a="insp" data-id="${esc(i.id)}" aria-label="${esc(i.title || 'Inspiration')}">${i.photoUrl ? `<img src="${esc(i.photoUrl)}" alt=""${i.ratio ? ` style="aspect-ratio:${Number(i.ratio) || 1}"` : ''} loading="lazy">` : `<span class="card">${esc(short(i.text))}</span>`}${i.less ? '<span class="s">Less like this</span>' : ''}</button>`).join('')}</div>` : ''}</section></div><div><button class="lk" data-a="settings">Settings and backup</button></div>`;
   }
 };
@@ -176,16 +218,22 @@ const draw = () => {
   if (!key) return; $('nav').hidden = false; $('nav').innerHTML = TABS.map(([k, t]) => `<button data-a="tab" data-v="${k}"${UI.tab === k ? ' aria-current="page"' : ''}>${t}</button>`).join('');
   if (!ready && !D.items.length && D.rev < 0) { $('main').className = ''; $('main').innerHTML = '<p class="soft">Opening your closet</p>'; return; }
   if (down || typing()) { waiting = true; return; } waiting = false;
-  if (UI.tab === 'today' && canDress()) { const o = [...D.outfits].find(x => 'sent:' + x.id === UI.mode), gone = LANES.some(k => UI.now[k] && !byId(UI.now[k])); if (!UI.now.top || gone || (UI.mode.startsWith('sent:') && (!o || o.date !== plus(UI.when)))) { const s = sent(); choose(s.length ? 'sent:' + s[0].id : UI.mode.startsWith('sent:') ? 'home' : UI.mode, true); } }
-  const m = $('main'), x = [...m.querySelectorAll('.cats,.run')].map(e => e.scrollLeft), same = draw.was === UI.tab;
+  if (UI.tab === 'today' && canDress()) {
+    const stale = UI.picks?.some(p => p.ids.some(i => !byId(i) || byId(i).retired)), s = sent(), sig = s.map(o => o.id).join();
+    /* New picks from Claude come to the front; everything else he's looking at stays put */
+    if (sig && sig !== UI.sentSeen && UI.tune < 0) { UI.sentSeen = sig; UI.mode = 'claude'; UI.picks = null; }
+    if (UI.mode === 'claude' && !s.length) { UI.mode = 'home'; UI.picks = null; }
+    if (!UI.picks || (stale && UI.tune < 0)) fill();
+  }
+  const m = $('main'), x = [...m.querySelectorAll('.cats,.run,.cards')].map(e => e.scrollLeft), same = draw.was === UI.tab;
   m.className = UI.tab === 'today' && canDress() ? 'today' : ''; m.innerHTML = V[UI.tab](); draw.was = UI.tab;
-  if (same) [...m.querySelectorAll('.cats,.run')].forEach((e, n) => x[n] && (e.scrollLeft = x[n])); line(false);
+  if (same) [...m.querySelectorAll('.cats,.run,.cards')].forEach((e, n) => x[n] && (e.scrollLeft = x[n])); line(false);
 };
 const flush = () => { if (waiting) draw(); };
 /* Put each row on the chosen piece. smooth = he pressed Shuffle and should see it move */
 const line = smooth => { for (const e of document.querySelectorAll('.lane')) { const b = [...e.children].find(c => c.dataset.id === (UI.now[e.dataset.k] || '')); if (!b) continue; e.dataset.auto = Date.now() + (smooth ? 900 : 200); e.scrollTo({ left: b.offsetLeft - e.offsetLeft - (e.clientWidth - b.offsetWidth) / 2, behavior: smooth ? 'smooth' : 'instant' }); mark(e); } };
 const mark = e => { for (const c of e.children) { const on = c.dataset.id === (UI.now[e.dataset.k] || ''); c.classList.toggle('on', on); c.classList.toggle('keep', on && UI.keep.has(e.dataset.k)); } };
-const settle = e => { if (Date.now() < Number(e.dataset.auto || 0)) return; const mid = e.scrollLeft + e.clientWidth / 2, b = [...e.children].reduce((p, c) => Math.abs(c.offsetLeft - e.offsetLeft + c.offsetWidth / 2 - mid) < Math.abs(p.offsetLeft - e.offsetLeft + p.offsetWidth / 2 - mid) ? c : p); if ((UI.now[e.dataset.k] || '') === b.dataset.id) return; UI.now[e.dataset.k] = b.dataset.id; mark(e); const c = document.querySelector('.cap'); if (c && !sentNow()) c.remove(); };
+const settle = e => { if (Date.now() < Number(e.dataset.auto || 0)) return; const mid = e.scrollLeft + e.clientWidth / 2, b = [...e.children].reduce((p, c) => Math.abs(c.offsetLeft - e.offsetLeft + c.offsetWidth / 2 - mid) < Math.abs(p.offsetLeft - e.offsetLeft + p.offsetWidth / 2 - mid) ? c : p); if ((UI.now[e.dataset.k] || '') === b.dataset.id) return; UI.now[e.dataset.k] = b.dataset.id; mark(e); };
 document.addEventListener('scroll', e => { const t = e.target; if (t.classList?.contains('lane')) { clearTimeout(t._s); t._s = setTimeout(() => settle(t), 110); } }, true);
 addEventListener('pointerdown', () => { down = true; }, true); for (const e of ['pointerup', 'pointercancel']) addEventListener(e, () => setTimeout(() => { down = false; flush(); }, 60), true);
 $('main').addEventListener('focusout', () => setTimeout(flush, 120));
@@ -209,7 +257,7 @@ const wearSheet = () => { const L = cur.log; const keep = $('sheet').open && $('
 const logIt = (items, o = {}) => { cur = { log: { items: [...items], feel: '', fits: {}, date: plus(0), ...o } }; wearSheet(); };
 const inspSheet = id => { const i = D.inspo.find(x => x.id === id); if (!i) return; cur = { insp: id, less: !!i.less }; const url = /^https:\/\//i.test(i.text || '') ? i.text : '';
   show(`${bar()}<div class="in">${i.photoUrl ? `<img src="${esc(i.photoUrl)}" alt="" style="width:calc(100% + 40px);margin-inline:-20px;max-height:60dvh;object-fit:contain;background:var(--mat)">` : ''}<h2>${esc(i.title || (i.text ? short(i.text) : 'Not studied yet'))}</h2>${url ? `<div><a class="lk" href="${esc(url)}" target="_blank" rel="noopener">Open the page</a></div>` : ''}${i.lessons.length ? `<ul class="rule">${i.lessons.map(t => `<li>${esc(t)}</li>`).join('')}</ul>` : ''}<label class="lab">What do you like about it?<textarea class="line" id="p-note" maxlength="300">${esc(i.note)}</textarea></label>${opts(['More like this', 'Less like this'], i.less ? 'Less like this' : 'More like this', 'less')}<div class="lks">${i.less ? '' : askClaude(`Recreate the look "${i.title || i.text || 'in my newest inspiration photo'}" from my closet inspiration using my own clothes, and send it to my Closet app.`, 'Recreate with Claude')}<button class="lk" data-a="del" data-k="inspo" data-id="${esc(id)}">Delete</button></div></div><div class="foot"><button class="btn" data-a="saveinsp">Save</button></div>`, 'insp'); };
-const settingsSheet = () => { cur = {}; show(`${bar()}<div class="in"><h2>Settings</h2><label class="lab">City for the weather<input class="line" id="c-city" maxlength="80" autocomplete="address-level2" value="${esc(D.city?.name || '')}" placeholder="Boston, MA"></label><div class="rows"><button data-a="download"><span class="g">Download everything</span><span class="soft">${D.items.length} pieces</span></button><a href="https://github.com/db2025ai/accountability-tracker/blob/HEAD/closet/BACKUP.md" target="_blank" rel="noopener" style="text-decoration:none"><span class="g">Nightly backup to Google Drive</span><span class="soft">Set up</span></a><button data-a="rekey"><span class="g">Change app key</span></button></div><p class="soft small">Weather by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a></p></div><div class="foot"><button class="btn" data-a="savecity">Save</button></div>`, 'settings'); };
+const settingsSheet = () => { cur = {}; show(`${bar()}<div class="in"><h2>Settings</h2><label class="lab">City for the weather<input class="line" id="c-city" maxlength="80" autocomplete="address-level2" value="${esc(D.city?.name || '')}" placeholder="Boston, MA"></label><div class="rows"><button data-a="download"><span class="g">Download everything</span><span class="soft">${D.items.length} pieces</span></button><a href="https://github.com/db2025ai/accountability-tracker/blob/HEAD/docs/closet/BACKUP.md" target="_blank" rel="noopener" style="text-decoration:none"><span class="g">Nightly backup to Google Drive</span><span class="soft">Set up</span></a><button data-a="rekey"><span class="g">Change app key</span></button></div><p class="soft small">Weather by <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a></p></div><div class="foot"><button class="btn" data-a="savecity">Save</button></div>`, 'settings'); };
 $('sheet').addEventListener('close', () => { $('sheet').innerHTML = ''; $('sheet').dataset.kind = ''; cur = null; draw(); });
 $('pick').addEventListener('close', () => { $('pick').innerHTML = ''; });
 for (const d of [$('sheet'), $('pick')]) d.addEventListener('click', e => { if (e.target === d) d.close(); });
@@ -226,7 +274,7 @@ const download = async b => {
     let n = 0; for (const i of D.items) { for (const [k, u, dir] of [['photo', i.photoUrl, 'photos'], ['cut', i.cutUrl, 'cutouts']]) if (u) { const d = await fileBytes(u, i[k]); files.push({ name: `${dir}/${tag(i)}.${d[0] === 0xff ? 'jpg' : d[0] === 0x89 ? 'png' : 'webp'}`, data: d }); } say.textContent = `${++n} of ${D.items.length}`; }
     for (const i of D.inspo) if (i.photoUrl) files.push({ name: `inspiration/${safe(i.title || 'look')} ${i.id.slice(-6)}.jpg`, data: await fileBytes(i.photoUrl, i.photo) });
     files.push({ name: 'clothes.csv', data: enc('\ufeff' + csv([['Name', 'Type', 'Colors', 'Pattern', 'Fabric', 'Dressiness', 'Warmth', 'Cut', 'Brand', 'Condition', 'Notes', 'Times worn', 'Last worn', 'Retired', 'Photo'], ...D.items.map(i => [i.name, i.category, i.colors.join(', '), i.pattern, i.fabric, DRESS[i.dress], WARM[i.warmth], i.fit, i.brand, i.condition, i.notes, wears(i.id), history.last[i.id] || '', i.retired ? 'Yes' : '', tag(i)])])) });
-    files.push({ name: 'outfits.csv', data: enc('\ufeff' + csv([['Kind', 'Date', 'Name', 'Pieces', 'Feel'], ...D.wears.map(w => ['Worn', w.date, '', names(w.items), w.feel]), ...D.outfits.filter(o => o.kind !== 'sent').map(o => [o.kind === 'trip' ? 'Trip' : 'Saved', '', o.name, names(o.items), ''])])) });
+    files.push({ name: 'outfits.csv', data: enc('\ufeff' + csv([['Kind', 'Date', 'Name', 'Pieces', 'Feel'], ...D.wears.map(w => ['Worn', w.date, '', names(w.items), w.feel]), ...D.votes.map(o => [o.up ? 'Liked' : 'Skipped', '', o.name || '', names(o.items), '']), ...D.outfits.filter(o => o.kind === 'trip').map(o => ['Trip', '', o.name, names(o.items), ''])])) });
     files.push({ name: 'closet.json', data: enc(JSON.stringify({ ...D, items: D.items.map(({ photoUrl, cutUrl, ...i }) => i), inspo: D.inspo.map(({ photoUrl, ...i }) => i) }, null, 2)) });
     const f = new File([window.makeZip(files)], `Closet ${plus(0)}.zip`, { type: 'application/zip' }), u = URL.createObjectURL(f), url = `<div class="in" style="padding-top:20px"><h2>Your closet is ready</h2><div class="lks">${navigator.canShare?.({ files: [f] }) ? '<button class="lk" id="z-share">Save or share</button>' : ''}<a class="lk" href="${u}" download="${esc(f.name)}">Download</a></div><p class="soft">${(f.size / 1048576).toFixed(1)} MB</p></div>`;
     show(bar() + url, 'zip'); $('z-share')?.addEventListener('click', () => navigator.share({ files: [f] }).catch(() => {})); setTimeout(() => URL.revokeObjectURL(u), 6e5);
@@ -235,29 +283,40 @@ const download = async b => {
 
 /* ---------- the key ---------- */
 const ask = wrong => { $('nav').hidden = true; if ($('sheet').open) $('sheet').close(); $('main').className = ''; $('main').innerHTML = `<form id="key" class="stack" style="gap:24px;max-width:460px;padding-top:12vh"><h1>Closet</h1><p>${wrong ? 'That key didn’t work. ' : ''}Paste your Life OS app key. In Life OS, open Settings and tap Copy app key.</p><input type="text" name="username" value="closet" autocomplete="username" hidden><input class="line" id="k" type="password" autocomplete="current-password" aria-label="App key" required><button class="btn">Open my closet</button></form>`; key = ''; };
-document.addEventListener('submit', async e => { e.preventDefault(); if (e.target.id !== 'key') return; key = $('k').value.trim(); if (!key) return; const b = e.target.querySelector('.btn'); b.disabled = true; try { take(await call('query', 'load')); ready = true; store.set('closet_appKey', key); draw(); getWeather(); } catch (x) { if (x instanceof Refused) ask(true); else { b.disabled = false; toast('Couldn’t reach your closet. Check your connection.'); } } });
+document.addEventListener('submit', async e => { e.preventDefault(); if (e.target.id === 'plan') { const t = $('i-plan').value.trim(); $('i-plan').blur(); down = false; if (t) hear(t); else { UI.plan = null; store.set('closet_plan', null); if (UI.mode === 'plan') UI.mode = 'home'; UI.picks = null; draw(); } return; } if (e.target.id !== 'key') return; key = $('k').value.trim(); if (!key) return; const b = e.target.querySelector('.btn'); b.disabled = true; try { take(await call('query', 'load')); ready = true; store.set('closet_appKey', key); draw(); getWeather(); } catch (x) { if (x instanceof Refused) ask(true); else { b.disabled = false; toast('Couldn’t reach your closet. Check your connection.'); } } });
 
 /* ---------- actions ---------- */
 const A = {
   tab: (b, d) => go(d.v), add: () => $('f-add').click(), inspphoto: () => $('f-insp').click(), settings: settingsSheet,
-  when: (b, d) => { UI.when = d.v === 'Tomorrow' ? 1 : 0; const s = sent(); choose(s.length ? 'sent:' + s[0].id : UI.mode.startsWith('sent:') ? 'home' : UI.mode, true); draw(); },
-  mode: (b, d) => { choose(d.v, true); draw(); },
-  shuffle: () => { if (UI.mode.startsWith('sent:')) { UI.mode = 'home'; UI.seen = [R.keyOf(split(wearing()))]; choose('home'); draw(); return; } choose(UI.mode); document.querySelector('.cap')?.remove(); const missing = [...document.querySelectorAll('.lane')].some(e => ![...e.children].some(c => c.dataset.id === (UI.now[e.dataset.k] || ''))); missing ? draw() : line(true); },
+  when: (b, d) => { UI.when = d.v === 'Tomorrow' ? 1 : 0; UI.sentSeen = ''; if (UI.mode === 'claude') UI.mode = 'home'; UI.picks = null; UI.tune = -1; draw(); },
+  mode: (b, d) => { UI.mode = d.v; UI.around = ''; UI.missed = false; UI.picks = null; UI.tune = -1; draw(); scrollCards(0); },
+  mic: listen, more: () => { const n = UI.picks.length; more(); draw(); if (UI.picks.length > n) scrollCards(n); else toast('That’s every combination for this kind of day.'); },
+  undo: () => { const f = undo; undo = null; try { $('toast').hidePopover(); } catch { /* gone */ } f?.(); },
+  thumb: (b, d) => {
+    const n = Number(d.n), p = UI.picks[n], old = voteOf(p.ids), up = d.v === 'up'; UI.touched = true;
+    if (old && old.up === up) { D.votes = D.votes.filter(v => v !== old); draw(); if (old.id) change('remove', { kind: 'vote', id: old.id }); return; }
+    D.votes = [{ id: '', items: p.ids, up, mode: p.P.id, name: p.label || '' }, ...D.votes.filter(v => v !== old)]; learned = R.learn(D.votes, D.wears, D.items);
+    const said = change('vote', { items: p.ids, up, mode: p.P.id, ...(p.label ? { name: p.label } : {}) });
+    if (up) { draw(); return; }
+    const next = make(p.P, 1, p.label)[0]; if (next) UI.picks[n] = next; else UI.picks.splice(n, 1); draw();
+    toast('Skipped', 5000, async () => { const id = await said; if (next) UI.picks[n] = p; else UI.picks.splice(n, 0, p); draw(); if (typeof id === 'string') change('remove', { kind: 'vote', id }); });
+  },
+  tune: (b, d) => { UI.tune = Number(d.n); UI.touched = true; UI.keep.clear(); UI.tuneSeen = []; setNow(split(UI.picks[UI.tune].ids)); UI.tuneSeen.push(LANES.map(k => UI.now[k]).join('|')); draw(); },
+  tuned: () => { const n = UI.tune, p = UI.picks[n], extra = p.ids.filter(i => !LANES.some(k => split(p.ids)[k]?.id === i)), ids = [...wearing(), ...extra.filter(i => byId(i)?.category === 'Accessories')]; if (!same(ids, p.ids)) UI.picks[n] = { ...p, ids, tip: '' }; UI.tune = -1; draw(); const e = document.querySelector('.cards'); if (e?.children[n]) e.scrollLeft = e.children[n].offsetLeft - e.offsetLeft - (e.clientWidth - e.children[n].offsetWidth) / 2; },
+  shuffle: () => { const c = context(UI.picks[UI.tune].P), keep = Object.fromEntries([...UI.keep].map(k => [k, byId(UI.now[k]) || null])), o = R.pick(c, keep, [...UI.tuneSeen, LANES.map(k => UI.now[k]).join('|')]); if (!o) return; UI.tuneSeen = [...UI.tuneSeen, R.keyOf(o)].slice(-24); setNow(o); const missing = [...document.querySelectorAll('.lane')].some(e => ![...e.children].some(c => c.dataset.id === (UI.now[e.dataset.k] || ''))); missing ? draw() : line(true); },
   lane: (b, d) => { const e = b.parentElement, k = e.dataset.k; if ((UI.now[k] || '') !== d.id) { UI.now[k] = d.id; line(true); return; } UI.keep.has(k) ? UI.keep.delete(k) : UI.keep.add(k); mark(e); },
-  nope: async () => { const n = LANES.slice(0, 3).map(k => UI.now[k]).filter(Boolean); if (n.length > 1) { D.nopes = [...D.nopes, n]; change('saveSettings', { nope: n }); } A.shuffle(); },
-  save: async () => { const ids = wearing(), o = sentNow(); if (ids.length < 2) return; const t = byId(UI.now.top), l = byId(UI.now.layer); if (await change('saveOutfit', { name: o?.name || (l ? `${l.name} over ${t.name.charAt(0).toLowerCase() + t.name.slice(1)}` : `${t.name}`).slice(0, 60), ...(o?.tip ? { tip: o.tip } : {}), items: ids })) toast('Saved', 1800); },
-  wear: () => logIt(wearing(), { date: plus(UI.when) }), log: () => { cur = { log: { items: [], feel: '', fits: {}, date: plus(0) } }; pickPieces([], s => s.size && logIt(s)); }, logmore: () => pickPieces(cur.log.items, s => { cur.log.items = [...s]; wearSheet(); }),
-  wearit: (b, d) => logIt(D.outfits.find(o => o.id === d.id).items), feel: (b, d) => { cur.log.feel = cur.log.feel === d.v ? '' : d.v; wearSheet(); }, fits: (b, d) => { const f = cur.log.fits; f[d.id] === d.v ? delete f[d.id] : f[d.id] = d.v; wearSheet(); },
+  wear: (b, d) => logIt(UI.picks[Number(d.n)].ids, { date: plus(UI.when) }), log: () => { cur = { log: { items: [], feel: '', fits: {}, date: plus(0) } }; pickPieces([], s => s.size && logIt(s)); }, logmore: () => pickPieces(cur.log.items, s => { cur.log.items = [...s]; wearSheet(); }),
+  wearit: (b, d) => logIt((D.outfits.find(o => o.id === d.id) || D.votes.find(o => o.id === d.id)).items), feel: (b, d) => { cur.log.feel = cur.log.feel === d.v ? '' : d.v; wearSheet(); }, fits: (b, d) => { const f = cur.log.fits; f[d.id] === d.v ? delete f[d.id] : f[d.id] = d.v; wearSheet(); },
   savewear: async b => { const L = cur.log; b.disabled = true; const ok = await change('saveWear', { ...(L.id ? { id: L.id } : {}), date: L.date, items: L.items, ...(L.feel ? { feel: L.feel } : {}), fits: Object.entries(L.fits).filter(([i]) => L.items.includes(i)).map(([item, fit]) => ({ item, fit })) }); if (ok) { $('sheet').close(); toast('Logged', 1800); } else b.disabled = false; },
   worn: (b, d) => { const w = D.wears.find(x => x.id === d.id); logIt(w.items, { id: w.id, date: w.date, feel: w.feel || '', fits: Object.fromEntries(w.fits.map(f => [f.item, f.fit])) }); },
-  outfit: (b, d) => { const o = D.outfits.find(x => x.id === d.id); cur = {}; show(`${bar()}<div class="in">${board(o.items, 'div')}<h2>${esc(o.name)}</h2>${o.tip ? `<p class="soft">${esc(o.tip)}</p>` : ''}<div><button class="lk" data-a="del" data-k="outfit" data-id="${esc(o.id)}">Delete</button></div></div><div class="foot"><button class="btn" data-a="wearit" data-id="${esc(o.id)}">Wear</button></div>`, 'outfit'); },
+  outfit: (b, d) => { const o = D.votes.find(x => x.id === d.id); cur = {}; show(`${bar()}<div class="in">${board(o.items, 'div')}<p class="soft">${esc(names(o.items))}</p><div><button class="lk" data-a="del" data-k="vote" data-id="${esc(o.id)}">Remove from liked</button></div></div><div class="foot"><button class="btn" data-a="wearit" data-id="${esc(o.id)}">Wear</button></div>`, 'outfit'); },
   cat: (b, d) => { UI.cat = d.v; draw(); }, item: (b, d) => byId(d.id)?.name === NEW ? sortNext() : itemSheet(d.id), sort: sortNext, close: () => $('sheet').close(), closepick: () => $('pick').close(),
   kind: async (b, d) => { const i = byId(cur.id), [dress, warmth] = R.DEFAULTS[d.v]; for (const x of $('sheet').querySelectorAll('button')) x.disabled = true; const color = i.hex && !i.useOriginal ? R.colorName(i.hex) : ''; const ok = await change('saveItem', { id: i.id, fields: { name: R.autoName(color && i.hex, d.v), category: d.v, dress, warmth, ...(color ? { colors: [color] } : {}) } }); if (ok || $('sheet').open) sortNext(); },
   saveitem: async b => { const v = form(), i = byId(cur.id); b.disabled = true; const ok = await change('saveItem', { id: cur.id, fields: { ...v, name: v.name.replace(/\s+/g, ' ') || i.name, colors: v.colors.split(',').map(s => s.trim()).filter(Boolean), dress: DRESS.indexOf(v.dress), warmth: WARM.indexOf(v.warmth), detailed: i.detailed || !!(v.fabric || v.pattern || v.notes) } }); if (ok) $('sheet').close(); else b.disabled = false; },
   raw: async () => { const id = cur.id, i = byId(id), v = $('sheet').dataset.kind === 'item' ? form() : null; if (await change('saveItem', { id, fields: { useOriginal: !i.useOriginal } })) v ? itemSheet(id, v) : sortNext(); },
   retire: async () => { const i = byId(cur.id); if (await change('saveItem', { id: i.id, fields: { retired: !i.retired } })) { $('sheet').close(); toast(i.retired ? 'Back in your closet' : 'Retired. Its history stays.'); } },
   delitem: async b => { const id = cur.id, was = $('sheet').dataset.kind; if (!twice(b, 'i' + id)) return; if (await change('removeItem', { id })) was === 'sort' ? sortNext() : $('sheet').close(); },
-  around: () => { const i = byId(cur.id), k = R.PANTS.includes(i.category) ? 'pants' : i.category === 'Shoes' ? 'shoes' : R.TOPS.includes(i.category) ? 'top' : R.LAYERS.includes(i.category) ? 'layer' : ''; $('sheet').close(); if (!k) { toast('Outfits are built around tops, pants, layers and shoes.'); return; } UI.when = 0; if (UI.mode.startsWith('sent:')) UI.mode = 'home'; UI.keep = new Set([k]); UI.seen = []; UI.now[k] = i.id; choose(UI.mode); go('today'); },
+  around: () => { const i = byId(cur.id); $('sheet').close(); if (!slotOf(i)) { toast('Outfits are built around tops, pants, layers and shoes.'); return; } UI.when = 0; UI.around = i.id; if (UI.mode === 'claude') UI.mode = 'home'; UI.picks = null; UI.tune = -1; go('today'); },
   trip: (b, d) => { UI.trip = UI.trip === d.id ? '' : d.id; draw(); }, pack: (b, d) => { const t = D.trips.find(x => x.id === d.id); t.packed = t.packed.includes(d.v) ? t.packed.filter(x => x !== d.v) : [...t.packed, d.v]; draw(); change('pack', { id: t.id, packed: t.packed }); },
   del: async (b, d) => { if (!twice(b, d.k + d.id)) return; if (await change('remove', { kind: d.k, id: d.id })) if ($('sheet').open) $('sheet').close(); },
   words: async () => { const w = $('i-words').value; if (await change('saveSettings', { words: w })) { delete UI.words; toast('Saved', 1800); draw(); } },
@@ -274,12 +333,14 @@ document.addEventListener('change', async e => { const t = e.target;
   if (t.type === 'file') { const f = [...t.files]; t.value = ''; if (!f.length) return; if (t.id === 'f-add') { addPhotos(f); return; } let bad = 0; for (const x of f) try { const img = await open(x); if (!await change('addInspo', { photo: await upload(await jpeg(img, 1100)), ratio: img.naturalWidth / img.naturalHeight })) bad++; } catch { bad++; } if (bad) toast('Some photos couldn’t be added. Try them again.'); return; }
   if (t.id === 'l-date' && cur?.log) cur.log.date = t.value || plus(0); if (t.id === 's-sort') { UI.sort = t.value; t.blur(); draw(); } });
 addEventListener('resize', () => line(false));
+addEventListener('keydown', e => { if (e.key === 'Escape' && UI.tune >= 0 && !$('sheet').open) A.tuned(); });
 
 /* ---------- start: the saved copy at once, then the server's ---------- */
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { check(); getWeather(); } }); setInterval(check, 25000);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 if (!key) ask(false); else {
-  try { const d = JSON.parse(store.get('closet_data') || 'null'); if (d) { D = { ...EMPTY, ...d }; history = R.history(D.wears); } } catch { /* start empty */ }
+  try { const d = JSON.parse(store.get('closet_data') || 'null'); if (d) { D = { ...EMPTY, ...d }; history = R.history(D.wears); learned = R.learn(D.votes, D.wears, D.items); } } catch { /* start empty */ }
+  try { const p = JSON.parse(store.get('closet_plan') || 'null'); if (p && [plus(0), plus(1)].includes(p.date)) { UI.when = p.date === plus(1) ? 1 : 0; const x = R.readPlan(p.text, live()); if (x.plans.length || x.want.length || x.avoid.length || x.piece) { UI.plan = { ...x, text: p.text }; UI.mode = 'plan'; } } } catch { /* no plan */ }
   draw(); load().then(() => { store.set('closet_appKey', key); return getWeather(); }).catch(e => { if (e instanceof Refused) ask(true); else { if (!D.items.length) $('main').innerHTML = '<p class="soft">Couldn’t reach your closet. Check your connection, then reopen it.</p>'; else toast('Offline. Showing your last saved copy.'); } }); getWeather();
 }
 })();

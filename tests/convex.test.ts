@@ -241,7 +241,7 @@ test("the app key locks every public function", async () => {
     ["mutation", api.closet.saveItem, { id: "x", fields: {} }],
     ["mutation", api.closet.removeItem, { id: "x" }],
     ["mutation", api.closet.saveWear, { date: "2026-10-19", items: [] }],
-    ["mutation", api.closet.saveOutfit, { name: "x", items: [] }],
+    ["mutation", api.closet.vote, { items: [], up: true }],
     ["mutation", api.closet.saveInspo, { id: "x", note: "", less: false }],
     ["mutation", api.closet.remove, { kind: "wear", id: "x" }],
     ["mutation", api.closet.pack, { id: "x", packed: [] }],
@@ -804,14 +804,23 @@ test("closet: photos, details, outfits, trips and wears, from the app and from C
   expect(closet.items[0].photo ?? closet.items[0].userId).toBeUndefined();
 
   // Style: his words, inspiration he adds, and what Claude learns from it
-  await t.mutation(api.closet.saveSettings, { appKey, words: "American classics", city: { name: "Boston, MA", lat: 42.36, lon: -71.06 }, nope: [shirt, jeans] });
+  await t.mutation(api.closet.saveSettings, { appKey, words: "American classics", city: { name: "Boston, MA", lat: 42.36, lon: -71.06 } });
   const look = (await t.mutation(api.closet.addInspo, { appKey, photo: await store("look"), ratio: 0.75 })) as string;
   expect((await raw("view_clothes", { inspiration: true })).content.filter((c: any) => c.type === "image")).toHaveLength(1);
   await tool("teach_style", { inspiration: [{ id: look, title: "Soft Ivy", lessons: ["Trousers sit high"] }], guide: { summary: "Classics, worn soft.", do: ["Collar under a sweater"], avoid: [], colors: [{ name: "Navy", hex: "#23304A" }, { name: "Bad", hex: "red" }] } });
   expect((await raw("view_clothes", { inspiration: true })).content.filter((c: any) => c.type === "image")).toHaveLength(0);
   all = await load();
-  expect(all).toMatchObject({ words: "American classics", nopes: [[shirt, jeans]], guide: { summary: "Classics, worn soft.", colors: [{ name: "Navy", hex: "#23304a" }] } });
+  expect(all).toMatchObject({ words: "American classics", guide: { summary: "Classics, worn soft.", colors: [{ name: "Navy", hex: "#23304a" }] } });
   expect((await tool("teach_style", {})).err).toBe(true);
+
+  // Thumbs: one vote per outfit, the last one counts, and Claude sees both kinds
+  await t.mutation(api.closet.vote, { appKey, items: [shirt, jeans, boots], up: true, mode: "home" });
+  await t.mutation(api.closet.vote, { appKey, items: [boots, shirt, jeans], up: false, mode: "home" });
+  const liked = await t.mutation(api.closet.vote, { appKey, items: [shirt, chinos, boots], up: true, mode: "made up" });
+  await expect(t.mutation(api.closet.vote, { appKey, items: [shirt], up: true })).rejects.toThrow(/two pieces/);
+  expect((await tool("get_closet")).data).toMatchObject({ thumbsUp: [{ items: [shirt, chinos, boots] }], thumbsDown: [{ items: [boots, shirt, jeans], for: "home" }] });
+  await t.mutation(api.closet.remove, { appKey, kind: "vote", id: liked as string });
+  expect((await load()).votes).toHaveLength(1);
 
   // Every write moves rev; deleting a piece deletes its files and later wears still read
   const rev = await t.query(api.closet.rev, { appKey });

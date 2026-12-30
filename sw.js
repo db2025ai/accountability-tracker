@@ -20,7 +20,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => {
       return Promise.all(
-        // Only Life OS's own old caches: the Closet app (closet/) keeps its own on this site
+        // Only Life OS's own old caches: the Closet app (docs/closet/) keeps its own on this site
         keys.filter((key) => key.startsWith('life-os-') && key !== CACHE_NAME).map((key) => caches.delete(key))
       );
     })
