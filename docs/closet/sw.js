@@ -2,7 +2,7 @@
    Pages: newest from the network, the saved copy when offline. Fonts, the background remover and
    his photos never change under the same address, so those come from the saved copy first. */
 const APP = 'closet-app-v1', KEEP = 'closet-files-v1';
-const SHELL = ['./', 'app.css', 'app.js', 'rules.js', 'cutout.js', 'zip.js', 'vendor/caslon-condensed.woff2', 'vendor/hanken-grotesk.woff2'];
+const SHELL = ['./', 'app.css', 'app.js', 'rules.js', 'cutout.js', 'cutout-worker.js', 'zip.js', 'vendor/caslon-condensed.woff2', 'vendor/hanken-grotesk.woff2'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(APP).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('closet-') && k !== APP && k !== KEEP).map(k => caches.delete(k))))); self.clients.claim(); });
 self.addEventListener('fetch', e => {

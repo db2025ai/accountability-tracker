@@ -125,6 +125,12 @@ check('every photo is in, sorted and named', [data.items.length, data.items.filt
 check('each was photographed once', seen.size, photos.length);
 check('most backgrounds came off', data.items.filter(i => i.cut).length >= photos.length * .8);
 console.log('      ' + data.items.map(i => i.name + ' ' + i.hex).join(', '));
+// Clean cutouts: the gap between trouser legs is see-through, and a photo that's already cut out is used as it is
+if (!dir) {
+  const legs = data.items.find(i => i.category === 'Trousers');
+  check('nothing left between the trouser legs', await page.evaluate(async u => { const b = await (await fetch(u)).blob(), i = await createImageBitmap(b), c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const x = c.getContext('2d'); x.drawImage(i, 0, 0); const a = (px, py) => x.getImageData(i.width * px | 0, i.height * py | 0, 1, 1).data[3]; return [a(.5, .9), a(.2, .9), a(.8, .9)]; }, legs.cutUrl), [0, 255, 255]);
+  check('a cut-out photo skips the model', await page.evaluate(async () => { const c = document.createElement('canvas'); c.width = c.height = 400; const x = c.getContext('2d'); x.fillStyle = '#23395d'; x.fillRect(100, 50, 200, 300); const i = new Image(); i.src = c.toDataURL(); await i.decode(); const t = performance.now(), r = await window.cutout(i); return [performance.now() - t < 1500, Math.abs(r.ratio - 2 / 3) < .02, r.hex]; }), [true, true, '#23395d']);
+}
 await shot('4-closet');
 
 // City, weather, and an outfit without any AI
@@ -185,6 +191,11 @@ await page.click('text=Settings and backup'); await shot('12-settings'); await p
 const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#sheet a[download]')]); const zip = path.join(fs.mkdtempSync('/tmp/closet-'), 'c.zip'); await dl.saveAs(zip);
 const { execSync } = await import('child_process'); const listed = execSync(`python3 -c "import zipfile,sys;z=zipfile.ZipFile(sys.argv[1]);print(z.testzip());print('\\n'.join(z.namelist()));print(z.read('clothes.csv').decode('utf-8-sig').count(chr(13)))" ${zip}`).toString().split('\n');
 check('the zip opens and is whole', listed[0], 'None'); check('with every photo and the lists', [listed.filter(f => f.startsWith('photos/')).length, listed.includes('clothes.csv') && listed.includes('outfits.csv') && listed.includes('closet.json')], [photos.length, true]); await page.click('[data-a=close]');
+
+// A phone that ran out of memory twice keeps the photo and says why, then tries again next time
+await page.click('nav >> text=Closet'); await page.evaluate(() => localStorage.setItem('closet_cut_tries', '2')); await page.setInputFiles('#f-add', photos[0][0]); await page.waitForSelector('text=ran out of memory', { timeout: 20000 });
+const newest = (await server.call('query', 'closet:load', { appKey: KEY })).value.items.sort((a, b) => a.createdAt < b.createdAt ? 1 : -1)[0]; check('no photo is lost when the phone can’t cut it out', [!!newest.photo, !!newest.cut, await page.evaluate(() => localStorage.getItem('closet_cut_tries'))], [true, false, null]);
+await quiet(); if (await page.evaluate(() => document.getElementById('sheet').open)) await page.click('#sheet >> text=Close');
 
 // Offline: the saved copy still opens, and a change says it didn't save
 offline = true; await page.click('nav >> text=Today'); await page.click('article.card-o >> nth=0 >> [data-v=up]'); await page.waitForSelector('text=didn’t save'); await page.reload(); await page.waitForSelector('.cards'); check('opens offline', await page.locator('article.card-o').count() >= 2); offline = false;
