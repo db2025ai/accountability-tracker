@@ -242,6 +242,8 @@ test("the app key locks every public function", async () => {
     ["mutation", api.closet.removeItem, { id: "x" }],
     ["mutation", api.closet.saveWear, { date: "2026-10-19", items: [] }],
     ["mutation", api.closet.vote, { items: [], up: true }],
+    ["action", api.closet.retouch, { id: "x" }],
+    ["mutation", api.closet.saveRetouch, { id: "x" }],
     ["mutation", api.closet.saveInspo, { id: "x", note: "", less: false }],
     ["mutation", api.closet.remove, { kind: "wear", id: "x" }],
     ["mutation", api.closet.pack, { id: "x", packed: [] }],
@@ -822,11 +824,32 @@ test("closet: photos, details, outfits, trips and wears, from the app and from C
   await t.mutation(api.closet.remove, { appKey, kind: "vote", id: liked as string });
   expect((await load()).votes).toHaveLength(1);
 
+  // AI photos: off without a key; the made picture waits for the phone's cutout, then goes; a daily limit
+  expect((await load()).ai).toEqual({ ready: false, on: false });
+  expect(await t.action(api.closet.retouch, { appKey, id: shirt })).toEqual({ why: "off" });
+  process.env.GEMINI_API_KEY = "g".repeat(39);
+  let calls = 0;
+  vi.stubGlobal("fetch", async () => (calls++, calls === 2 ? Response.json({ candidates: [{ finishReason: "IMAGE_SAFETY" }] }) : Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: btoa("pressed") } }] } }] })));
+  const made: any = await t.action(api.closet.retouch, { appKey, id: shirt });
+  expect(await t.run(async (ctx) => (await ctx.storage.get(made.file))!.text())).toBe("pressed");
+  expect(await t.action(api.closet.retouch, { appKey, id: shirt })).toEqual({ why: "refused" });
+  const aiCut = await store("ai cut");
+  await t.mutation(api.closet.saveRetouch, { appKey, id: shirt, cut: aiCut, ratio: 0.9 });
+  expect((await load()).items.find((i: any) => i.id === shirt)).toMatchObject({ aiCut, aiRatio: 0.9, useOwn: false });
+  expect(await t.run((ctx) => ctx.storage.get(made.file))).toBeNull();
+  expect((await tool("get_closet")).data.items[0].aiCut).toBeUndefined();
+  await t.run(async (ctx) => { const s = (await ctx.db.query("closetSettings").first())!; await ctx.db.patch(s._id, { aiCount: 80 }); });
+  expect(await t.action(api.closet.retouch, { appKey, id: shirt })).toEqual({ why: "limit" });
+  expect(calls).toBe(2);
+  vi.unstubAllGlobals();
+  delete process.env.GEMINI_API_KEY;
+
   // Every write moves rev; deleting a piece deletes its files and later wears still read
   const rev = await t.query(api.closet.rev, { appKey });
   await t.mutation(api.closet.removeItem, { appKey, id: shirt });
   expect(await t.query(api.closet.rev, { appKey })).toBe(rev + 1);
   expect(await t.run((ctx) => ctx.storage.get(s0.photo!))).toBeNull();
+  expect(await t.run((ctx) => ctx.storage.get(aiCut as any))).toBeNull();
   await t.mutation(api.closet.remove, { appKey, kind: "trip", id: trip.id });
   all = await load();
   expect(all.trips).toEqual([]);

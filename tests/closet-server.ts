@@ -9,12 +9,28 @@ export function closetServer(appKey: string, token: string) {
   process.env.APP_KEY = appKey;
   process.env.MCP_TOKEN = token;
   const t = convexTest(schema, modules);
+  // The image model: answers with whatever picture the test hands over, and keeps what it was asked
+  const google: { picture: string; asked: any[]; status: number } = { picture: "", asked: [], status: 200 };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: any, o: any) => {
+    if (!String(u).startsWith("https://generativelanguage.googleapis.com/")) return realFetch(u, o);
+    google.asked.push({ url: String(u), headers: o.headers, body: JSON.parse(o.body) });
+    if (google.status !== 200) return new Response("{}", { status: google.status });
+    return Response.json({ candidates: [{ content: { parts: [{ thought: true, inlineData: { mimeType: "image/png", data: "AAAA" } }, { text: "Here it is" }, { inlineData: { mimeType: "image/png", data: google.picture } }] } }] });
+  }) as any;
   const files = new Map<string, Blob>();
   // Photos get a real address here; the in-memory store only makes placeholders
   const swap = (v: any): any =>
-    Array.isArray(v) ? v.map(swap) : v && typeof v === "object" && !(v instanceof ArrayBuffer) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "photoUrl" ? url(v.photo) : k === "cutUrl" ? url(v.cut) : swap(x)])) : v;
+    Array.isArray(v) ? v.map(swap) : v && typeof v === "object" && !(v instanceof ArrayBuffer) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "photoUrl" ? url(v.photo) : k === "cutUrl" ? url(v.cut) : k === "aiCutUrl" ? url(v.aiCut) : k === "url" && v.file ? url(v.file) : swap(x)])) : v;
   const url = (id?: string) => (id ? `https://energetic-fly-308.convex.cloud/api/storage/${encodeURIComponent(id)}` : null);
+  // Files the server stores itself (the AI picture) aren't in `files` yet
+  const known = async (id: string) => {
+    if (files.has(id)) return files.get(id);
+    const made = await t.run(async (ctx) => { const b = await ctx.storage.get(id as any); return b ? { type: b.type, data: await b.arrayBuffer() } : null; });
+    return made ? new Blob([made.data], { type: made.type }) : undefined;
+  };
   return {
+    google,
     async call(kind: string, path: string, args: any) {
       try {
         const v = await (t as any)[kind]((api as any).closet[path.split(":")[1]], args);
@@ -31,7 +47,7 @@ export function closetServer(appKey: string, token: string) {
       files.set(id, blob);
       return id;
     },
-    file: (id: string) => files.get(id),
+    file: known,
     async claude(name: string, args: any) {
       const r = await t.fetch(`/mcp/${token}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) });
       const { result } = await r.json();

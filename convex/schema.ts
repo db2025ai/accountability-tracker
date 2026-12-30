@@ -268,6 +268,10 @@ export default defineSchema({
     cut: v.optional(v.id("_storage")),
     ratio: v.optional(v.number()), // width / height of the cutout
     useOriginal: v.optional(v.boolean()), // show the photo when the cutout came out badly
+    aiCut: v.optional(v.id("_storage")), // cutout of the picture the image model made from his photo
+    aiRatio: v.optional(v.number()),
+    aiRaw: v.optional(v.id("_storage")), // that picture before the phone cuts it out; deleted right after
+    useOwn: v.optional(v.boolean()), // he prefers his own photo to the AI one
     detailed: v.boolean(), // Claude (or he) has filled in the details
     retired: v.boolean(),
     createdAt: v.string(),
@@ -336,6 +340,9 @@ export default defineSchema({
     userId: v.string(),
     rev: v.number(),
     words: v.string(),
+    aiOff: v.optional(v.boolean()), // don't redo new photos with AI
+    aiDay: v.optional(v.string()), // pictures made on this UTC day, for the daily limit
+    aiCount: v.optional(v.number()),
     guide: v.optional(v.object({ summary: v.string(), do: v.array(v.string()), avoid: v.array(v.string()), colors: v.array(v.object({ name: v.string(), hex: v.string() })) })),
     city: v.optional(v.object({ name: v.string(), lat: v.number(), lon: v.number() })),
   }).index("by_user", ["userId"]),
