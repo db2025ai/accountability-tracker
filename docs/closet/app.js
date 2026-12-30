@@ -123,12 +123,18 @@ const listen = () => {
 const picture = src => new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('image')); i.src = src; });
 const open = async f => { const u = URL.createObjectURL(f); try { return await picture(u); } finally { setTimeout(() => URL.revokeObjectURL(u), 2000); } };
 const jpeg = (img, max = 900) => { const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k)); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('blob')), 'image/jpeg', .82)); };
+/* If the phone runs out of memory mid-cutout the whole app restarts, so note the try first. After two of those, keep
+   the photo as it is; one that finishes clears the count. A photo that's already cut out never needs the model. */
+const cut = async img => {
+  const tries = Number(store.get('closet_cut_tries') || 0); if (tries >= 2) { cut.off = true; return null; }
+  store.set('closet_cut_tries', String(tries + 1)); try { return await window.cutout(img); } finally { store.set('closet_cut_tries', null); }
+};
 const addPhotos = async files => {
   if (adding) { toast('Still working through the last batch.'); return; }
   adding = { n: 0, of: files.length }; let bad = 0; UI.cat = 'All'; UI.sort = 'new'; go('closet');
   for (const f of files) {
     try {
-      const img = await open(f), photo = await upload(await jpeg(img)); let c = null; try { c = await window.cutout(img); } catch (e) { console.error('[Closet] cutout', e); }
+      const img = await open(f), photo = await upload(await jpeg(img)); let c = null; try { c = await cut(img); } catch (e) { console.error('[Closet] cutout', e); }
       const cut = c ? await upload(c.blob) : null;
       if (await change('addItem', { photo, ...(cut ? { cut } : {}), fields: { name: NEW, ...(c ? { ratio: c.ratio, hex: c.hex } : {}) } }, true) === null) bad++;
       else if ($('sheet').dataset.kind === 'waiting' || (!$('sheet').open && adding.n === bad)) sortNext();
@@ -136,6 +142,7 @@ const addPhotos = async files => {
     adding.n++; draw();
   }
   adding = null; draw(); if ($('sheet').dataset.kind === 'waiting') sortNext();
+  if (cut.off) { cut.off = false; store.set('closet_cut_tries', null); toast('This phone ran out of memory removing backgrounds, so these kept theirs. In Photos, hold your finger on the piece, copy or save it, and add that instead.', 12000); }
   if (bad) toast(bad === 1 ? 'One photo couldn’t be added. Try it again.' : `${bad} photos couldn’t be added. Try them again.`);
 };
 
@@ -158,7 +165,7 @@ const mat = (i, cls = '') => `<span class="mat ${cls}${isRaw(i) ? ' raw' : ''}">
 const piece = (i, o = {}) => `<button class="it" data-a="${o.a || 'item'}" data-id="${esc(i.id)}"${o.on !== undefined ? ` aria-pressed="${o.on}"` : ''}><span class="mat${isRaw(i) ? ' raw' : ''}">${im(src(i))}${o.b ? `<em>${esc(o.b)}</em>` : ''}</span><span class="t">${esc(i.name)}</span>${o.s ? `<span class="s">${esc(o.s)}</span>` : ''}</button>`;
 const opts = (l, v, a, x = '') => `<div class="opts">${l.map(t => `<button data-a="${a}" data-v="${esc(t)}"${x} aria-pressed="${t === v}">${esc(t)}</button>`).join('')}</div>`;
 const fold = (k, t, h) => `<details class="fold" data-k="${k}"${UI.open[k] ? ' open' : ''}><summary>${t}</summary><div class="stack">${h}</div></details>`;
-const starter = () => `<div class="stack" style="gap:20px"><div class="board" style="max-width:460px">${[[4, 6, 46, 42, 'A button-down'], [4, 52, 46, 42, 'A nice sweater'], [54, 6, 42, 60, 'Pants you like'], [54, 71, 42, 23, 'Shoes']].map(([x, y, w, h, t]) => `<button data-a="add" class="slot" style="left:${x}%;top:${y}%;width:${w}%;height:${h}%">${t}</button>`).join('')}</div><h2>${live().length ? 'Add a top and pants to begin' : 'Start with ten pieces you like'}</h2><button class="btn" data-a="add">Add photos</button><p class="soft">One piece per photo, in daylight.</p></div>`;
+const starter = () => `<div class="stack" style="gap:20px"><div class="board" style="max-width:460px">${[[4, 6, 46, 42, 'A button-down'], [4, 52, 46, 42, 'A nice sweater'], [54, 6, 42, 60, 'Pants you like'], [54, 71, 42, 23, 'Shoes']].map(([x, y, w, h, t]) => `<button data-a="add" class="slot" style="left:${x}%;top:${y}%;width:${w}%;height:${h}%">${t}</button>`).join('')}</div><h2>${live().length ? 'Add a top and pants to begin' : 'Start with ten pieces you like'}</h2><button class="btn" data-a="add">Add photos</button><p class="soft">One piece per photo, flat on a plain surface, in daylight.</p></div>`;
 
 const svg = d => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const THUMB = '<path d="M7 11v9H4v-9zM7 11l4-8c1.6 0 2.6 1.1 2.4 2.7L12.8 9H18a2 2 0 0 1 2 2.3l-1.1 7A2 2 0 0 1 17 20H7"/>';
