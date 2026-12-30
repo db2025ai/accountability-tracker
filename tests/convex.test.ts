@@ -242,6 +242,8 @@ test("the app key locks every public function", async () => {
     ["mutation", api.closet.removeItem, { id: "x" }],
     ["mutation", api.closet.saveWear, { date: "2026-10-19", items: [] }],
     ["mutation", api.closet.vote, { items: [], up: true }],
+    ["action", api.closet.retouch, { id: "x", photo: "aGk=", ratio: 1 }],
+    ["mutation", api.closet.saveRetouch, { id: "x" }],
     ["mutation", api.closet.saveInspo, { id: "x", note: "", less: false }],
     ["mutation", api.closet.remove, { kind: "wear", id: "x" }],
     ["mutation", api.closet.pack, { id: "x", packed: [] }],
@@ -822,11 +824,55 @@ test("closet: photos, details, outfits, trips and wears, from the app and from C
   await t.mutation(api.closet.remove, { appKey, kind: "vote", id: liked as string });
   expect((await load()).votes).toHaveLength(1);
 
+  // AI photos: off without a key; the made picture waits for the phone's cutout, then goes; a daily limit
+  expect((await load()).ai).toEqual({ ready: false, on: false, size: 0 });
+  expect(await t.action(api.closet.retouch, { appKey, id: shirt, photo: btoa("small photo"), ratio: 0.8 })).toEqual({ why: "off" });
+  process.env.GEMINI_API_KEY = "g".repeat(39);
+  let calls = 0;
+  vi.stubGlobal("fetch", async () => (calls++, calls === 2 ? Response.json({ candidates: [{ finishReason: "IMAGE_SAFETY" }] }) : Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "image/png", data: btoa("pressed") } }] } }] })));
+  const made: any = await t.action(api.closet.retouch, { appKey, id: shirt, photo: btoa("small photo"), ratio: 0.8 });
+  expect(await t.run(async (ctx) => (await ctx.storage.get(made.file))!.text())).toBe("pressed");
+  expect(await t.action(api.closet.retouch, { appKey, id: shirt, photo: btoa("small photo"), ratio: 0.8 })).toEqual({ why: "refused" });
+  const aiCut = await store("ai cut");
+  await t.mutation(api.closet.saveRetouch, { appKey, id: shirt, cut: aiCut, ratio: 0.9 });
+  expect((await load()).items.find((i: any) => i.id === shirt)).toMatchObject({ aiCut, aiRatio: 0.9, useOwn: false });
+  expect(await t.run((ctx) => ctx.storage.get(made.file))).toBeNull();
+  expect((await tool("get_closet")).data.items[0].aiCut).toBeUndefined();
+  // Without a Google key, Cloudflare's free model does it: a small photo, one megapixel out
+  delete process.env.GEMINI_API_KEY;
+  Object.assign(process.env, { CLOUDFLARE_ACCOUNT_ID: "acc", CLOUDFLARE_AI_TOKEN: "secret-token" });
+  let sent: any, reply: any = Response.json({ success: true, result: { image: btoa("free") } });
+  vi.stubGlobal("fetch", async (u: any, o: any) => ((sent = { u: String(u), o }), reply));
+  expect((await load()).ai).toEqual({ ready: true, on: true, size: 511 });
+  const free: any = await t.action(api.closet.retouch, { appKey, id: shirt, photo: btoa("small photo"), ratio: 0.8 });
+  expect(await t.run(async (ctx) => (await ctx.storage.get(free.file))!.text())).toBe("free");
+  expect(sent.u).toBe("https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/black-forest-labs/flux-2-klein-4b");
+  expect(await sent.o.body.get("input_image_0").text()).toBe("small photo");
+  const [fw, fh] = ["width", "height"].map((k) => Number(sent.o.body.get(k)));
+  expect([fw % 32, fh % 32, fw * fh <= 1048576, Math.abs(fw / fh - 0.8) < 0.06]).toEqual([0, 0, true, true]);
+  reply = new Response('{"errors":[{"message":"you have used up your daily free allocation of 10,000 neurons"}]}', { status: 429 });
+  expect(await t.action(api.closet.retouch, { appKey, id: shirt, photo: btoa("x"), ratio: 1 })).toEqual({ why: "limit" });
+  expect(await t.action(api.closet.retouch, { appKey, id: shirt, photo: "not base64!", ratio: 1 })).toEqual({ why: "failed" });
+  await t.mutation(api.closet.saveRetouch, { appKey, id: shirt });
+  await t.run(async (ctx) => { const s = (await ctx.db.query("closetSettings").first())!; await ctx.db.patch(s._id, { aiCount: 80 }); });
+  const twin = { appKey, id: shirt, photo: btoa("x"), ratio: 1 };
+  expect(await t.action(api.closet.retouch, twin)).toEqual({ why: "limit" });
+  await t.run(async (ctx) => { const s = (await ctx.db.query("closetSettings").first())!; expect(s.aiMonthCount).toBeGreaterThan(2); await ctx.db.patch(s._id, { aiCount: 0, aiMonthCount: 250 }); });
+  process.env.GEMINI_API_KEY = "g".repeat(39);
+  expect(await t.action(api.closet.retouch, twin)).toEqual({ why: "month" });
+  delete process.env.GEMINI_API_KEY;
+  await t.run(async (ctx) => { const s = (await ctx.db.query("closetSettings").first())!; await ctx.db.patch(s._id, { aiCount: 80 }); });
+  expect(await t.action(api.closet.retouch, { appKey, id: shirt, photo: btoa("small photo"), ratio: 0.8 })).toEqual({ why: "limit" });
+  expect(calls).toBe(2);
+  vi.unstubAllGlobals();
+  for (const k of ["CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_AI_TOKEN"]) delete process.env[k];
+
   // Every write moves rev; deleting a piece deletes its files and later wears still read
   const rev = await t.query(api.closet.rev, { appKey });
   await t.mutation(api.closet.removeItem, { appKey, id: shirt });
   expect(await t.query(api.closet.rev, { appKey })).toBe(rev + 1);
   expect(await t.run((ctx) => ctx.storage.get(s0.photo!))).toBeNull();
+  expect(await t.run((ctx) => ctx.storage.get(aiCut as any))).toBeNull();
   await t.mutation(api.closet.remove, { appKey, kind: "trip", id: trip.id });
   all = await load();
   expect(all.trips).toEqual([]);

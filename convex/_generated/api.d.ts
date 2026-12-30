@@ -17,6 +17,7 @@ import type * as http from "../http.js";
 import type * as journal from "../journal.js";
 import type * as lib_auth from "../lib/auth.js";
 import type * as lib_closet from "../lib/closet.js";
+import type * as lib_retouch from "../lib/retouch.js";
 import type * as lib_lifeos from "../lib/lifeos.js";
 import type * as lib_practice from "../lib/practice.js";
 import type * as lib_reminders from "../lib/reminders.js";
@@ -47,6 +48,7 @@ declare const fullApi: ApiFromModules<{
   journal: typeof journal;
   "lib/auth": typeof lib_auth;
   "lib/closet": typeof lib_closet;
+  "lib/retouch": typeof lib_retouch;
   "lib/lifeos": typeof lib_lifeos;
   "lib/practice": typeof lib_practice;
   "lib/reminders": typeof lib_reminders;

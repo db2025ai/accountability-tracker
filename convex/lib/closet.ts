@@ -44,7 +44,7 @@ export function cleanItem(a: any) {
   const condition = oneOf(a?.condition, CONDITIONS);
   if (condition) out.condition = condition;
   if (Number.isFinite(a?.ratio) && a.ratio > 0) out.ratio = a.ratio;
-  for (const k of ["useOriginal", "retired", "detailed"]) if (typeof a?.[k] === "boolean") out[k] = a[k];
+  for (const k of ["useOriginal", "useOwn", "retired", "detailed"]) if (typeof a?.[k] === "boolean") out[k] = a[k];
   return out;
 }
 

@@ -7,6 +7,7 @@ A separate Home Screen app served at `/accountability-tracker/closet/`. Plain HT
 - `cutout.js`, `cutout-worker.js`: turn a photo into a clean cutout on the device (the worker runs the model; the other tidies the edges and measures the color)
 - `zip.js`: "Download everything"
 - `sw.js`, `manifest.json`, icons: Home Screen install and offline opening
+- `AI-PHOTOS.md`: setting up AI-made product photos (optional, free)
 - `backup.gs`, `BACKUP.md`: nightly copy to Google Drive
 
 ## Third-party files (`vendor/`)

@@ -24,7 +24,7 @@ function backup() {
 
   let left = 0;
   const jobs = [];
-  d.items.forEach(i => { jobs.push([i.photoUrl, i.photo, 'photo', i.name]); if (i.cutUrl) jobs.push([i.cutUrl, i.cut, 'cutout', i.name]); });
+  d.items.forEach(i => { jobs.push([i.photoUrl, i.photo, 'photo', i.name]); if (i.cutUrl) jobs.push([i.cutUrl, i.cut, 'cutout', i.name]); if (i.aiCutUrl) jobs.push([i.aiCutUrl, i.aiCut, 'ai photo', i.name]); });
   d.inspo.forEach(i => { if (i.photoUrl) jobs.push([i.photoUrl, i.photo, 'inspiration', i.title || 'Look']); });
   jobs.forEach(([url, id, kind]) => {
     const name = kind + ' ' + id;

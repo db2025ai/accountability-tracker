@@ -7,6 +7,7 @@ import { v } from "convex/values";
 import { Id } from "./_generated/dataModel";
 import { DEFAULT_USER } from "./lib/reminders";
 import { requireAppKey } from "./lib/auth";
+import { service, retouch as askModel } from "./lib/retouch";
 import { cleanItem, cleanGuide, text, isDate, DEFAULTS, FEELS, FIT_NOTES } from "./lib/closet";
 
 const key = { appKey: v.optional(v.string()) };
@@ -28,6 +29,13 @@ async function find<T extends "closetItems" | "closetWears" | "closetOutfits" | 
   const row = real ? await ctx.db.get(real) : null;
   if (!row) throw new Error("not found");
   return row;
+}
+
+async function toBase64(blob: Blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
 }
 
 async function drop(ctx: MutationCtx, ...files: (Id<"_storage"> | undefined)[]) {
@@ -80,7 +88,8 @@ export const load = query({
       words: s?.words ?? "",
       guide: s?.guide ?? null,
       city: s?.city ?? null,
-      items: await Promise.all(all.items.map(async (i) => ({ ...plain(i), photoUrl: await url(i.photo), cutUrl: await url(i.cut) }))),
+      ai: { ready: !!service(), on: !!service() && !s?.aiOff, size: service()?.size ?? 0 },
+      items: await Promise.all(all.items.map(async (i) => ({ ...plain(i), photoUrl: await url(i.photo), cutUrl: await url(i.cut), aiCutUrl: await url(i.aiCut) }))),
       wears: all.wears.map(plain),
       outfits: all.outfits.map(plain),
       votes: all.votes.map(plain),
@@ -141,7 +150,62 @@ export const removeItem = mutation({
     requireAppKey(appKey);
     const row = await find(ctx, "closetItems", id);
     await ctx.db.delete(row._id);
-    await drop(ctx, row.photo, row.cut);
+    await drop(ctx, row.photo, row.cut, row.aiCut, row.aiRaw);
+    await touch(ctx);
+  },
+});
+
+// Redo one piece's photo with AI. The new picture comes back for the phone to cut out, then
+// saveRetouch keeps the cutout and drops the picture. `photo` is a small JPEG the phone made, base64. `why` says what went wrong, never the key.
+export const retouch = action({
+  args: { ...key, id: v.string(), photo: v.string(), ratio: v.number() },
+  handler: async (ctx, { appKey, id, photo, ratio }): Promise<{ file: string; url: string | null } | { why: string }> => {
+    requireAppKey(appKey);
+    if (!service()) return { why: "off" };
+    if (photo.length > 1_500_000 || !/^[A-Za-z0-9+/=]+$/.test(photo) || !(ratio > 0)) return { why: "failed" };
+    const start = await ctx.runMutation(internal.closet.spend, { id });
+    if (!start) return { why: "off" };
+    if ("stop" in start) return { why: start.stop as string };
+    const made = await askModel(photo, start.category, ratio);
+    if (!made.ok) return { why: made.why };
+    const file = await ctx.storage.store(new Blob([made.bytes as any], { type: made.type }));
+    await ctx.runMutation(internal.closet.holdRetouch, { id, file });
+    return { file, url: await ctx.storage.getUrl(file) };
+  },
+});
+
+// Count it before asking, so a burst can't run past the day's limit
+export const spend = internalMutation({
+  args: { id: v.string() },
+  handler: async (ctx, { id }) => {
+    const row = await find(ctx, "closetItems", id);
+    const s = await settings(ctx), today = now().slice(0, 10), count = s?.aiDay === today ? s.aiCount ?? 0 : 0;
+    const month = today.slice(0, 7), inMonth = s?.aiMonth === month ? s.aiMonthCount ?? 0 : 0, use = service();
+    if (!use) return null;
+    if (inMonth >= use.perMonth) return { stop: "month" as const };
+    if (count >= use.perDay) return { stop: "limit" as const };
+    if (s) await ctx.db.patch(s._id, { aiDay: today, aiCount: count + 1, aiMonth: month, aiMonthCount: inMonth + 1 });
+    return { category: row.category };
+  },
+});
+
+export const holdRetouch = internalMutation({
+  args: { id: v.string(), file: v.id("_storage") },
+  handler: async (ctx, { id, file }) => {
+    const row = await find(ctx, "closetItems", id);
+    await drop(ctx, row.aiRaw);
+    await ctx.db.patch(row._id, { aiRaw: file });
+  },
+});
+
+export const saveRetouch = mutation({
+  args: { ...key, id: v.string(), cut: v.optional(v.id("_storage")), ratio: v.optional(v.number()) },
+  handler: async (ctx, { appKey, id, cut, ratio }) => {
+    requireAppKey(appKey);
+    const row = await find(ctx, "closetItems", id);
+    await drop(ctx, row.aiRaw);
+    if (cut) await drop(ctx, row.aiCut);
+    await ctx.db.patch(row._id, { aiRaw: undefined, ...(cut ? { aiCut: cut, aiRatio: ratio && ratio > 0 ? ratio : undefined, useOwn: false, useOriginal: false } : {}), updatedAt: now() });
     await touch(ctx);
   },
 });
@@ -253,11 +317,12 @@ export const pack = mutation({
 });
 
 export const saveSettings = mutation({
-  args: { ...key, words: v.optional(v.string()), city: v.optional(v.object({ name: v.string(), lat: v.number(), lon: v.number() })) },
-  handler: async (ctx, { appKey, words, city }) => {
+  args: { ...key, words: v.optional(v.string()), city: v.optional(v.object({ name: v.string(), lat: v.number(), lon: v.number() })), aiOff: v.optional(v.boolean()) },
+  handler: async (ctx, { appKey, words, city, aiOff }) => {
     requireAppKey(appKey);
     await touch(ctx, {
       ...(words !== undefined ? { words: words.trim().slice(0, 4000) } : {}),
+      ...(aiOff !== undefined ? { aiOff } : {}),
       ...(city ? { city: { ...city, name: text(city.name, 80) } } : {}),
     });
   },
@@ -286,7 +351,7 @@ export const forClaude = internalQuery({
     return {
       items: all.items.filter((i) => includeRetired || !i.retired).map((i) => {
         const w = worn.get(i._id);
-        const { _id, _creationTime, userId, photo, cut, ratio, useOriginal, createdAt, updatedAt, ...rest } = i;
+        const { _id, _creationTime, userId, photo, cut, ratio, useOriginal, aiCut, aiRatio, aiRaw, useOwn, createdAt, updatedAt, ...rest } = i;
         return { id: _id as string, ...rest, hasPhoto: !!photo, wears: w?.times ?? 0, ...(w ? { lastWorn: w.last, loved: w.loved, off: w.off, ...(w.fit ? { lastFitNote: w.fit } : {}) } : {}) };
       }),
       recentlyWorn: all.wears.slice(0, 14).map((w) => ({ date: w.date, items: w.items, ...(w.feel ? { feel: w.feel } : {}) })),
@@ -324,10 +389,7 @@ export const photos = internalAction({
     for (const p of show) {
       const blob = await ctx.storage.get(p.photo);
       if (!blob) continue;
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      let s = "";
-      for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-      photos.push({ id: p.id, name: p.name, type: blob.type || "image/jpeg", base64: btoa(s) });
+      photos.push({ id: p.id, name: p.name, type: blob.type || "image/jpeg", base64: await toBase64(blob) });
     }
     return { left, photos };
   },
@@ -344,7 +406,7 @@ export const describe = internalMutation({
         failed.push(String(a?.id ?? ""));
         continue;
       }
-      const { hex, ratio, useOriginal, detailed, ...f } = cleanItem(a);
+      const { hex, ratio, useOriginal, useOwn, detailed, ...f } = cleanItem(a);
       await ctx.db.patch(row._id, { ...f, detailed: true, updatedAt: now() });
       updated.push(f.name ?? row.name);
     }
