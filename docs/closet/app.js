@@ -137,7 +137,7 @@ const sendable = async i => {
   const c = document.createElement('canvas'); c.width = Math.max(1, Math.floor((w + 2 * pad) * k)); c.height = Math.max(1, Math.floor((h + 2 * pad) * k)); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(img, pad * k, pad * k, w * k, h * k);
   return { photo: c.toDataURL('image/jpeg', .92).split(',')[1], ratio: c.width / c.height };
 };
-const WHY = { limit: 'That’s all of today’s free AI photos. Redo the rest tomorrow.', key: 'The AI service didn’t accept the key. Check it in Convex.', busy: 'The AI is busy. Try again in a minute.', refused: 'The AI couldn’t redo that one, so it keeps your photo.', failed: 'That one didn’t work, so it keeps your photo.', off: 'AI photos aren’t set up yet.' };
+const WHY = { limit: 'That’s all of today’s AI photos. Redo the rest tomorrow.', month: 'That’s this month’s AI photos, so nothing gets charged. More next month.', key: 'The AI service didn’t accept the key. Check it in Convex.', busy: 'The AI is busy. Try again in a minute.', refused: 'The AI couldn’t redo that one, so it keeps your photo.', failed: 'That one didn’t work, so it keeps your photo.', off: 'AI photos aren’t set up yet.' };
 const redoNext = async () => {
   if (redo.busy || !redo.list.length) return; const id = redo.busy = redo.list.shift(); let why = ''; mark2();
   try {
@@ -149,7 +149,7 @@ const redoNext = async () => {
       }
     }
   } catch (e) { if (e instanceof Refused) ask(true); else why = 'failed'; }
-  redo.busy = ''; if (why) toast(WHY[why] || WHY.failed, 5000); if (['limit', 'key', 'off', 'busy'].includes(why)) redo.list = [];
+  redo.busy = ''; if (why) toast(WHY[why] || WHY.failed, 5000); if (['limit', 'month', 'key', 'off', 'busy'].includes(why)) redo.list = [];
   mark2(); redoNext();
 };
 const redoAll = ids => { redo.list.push(...ids.filter(i => i !== redo.busy && !redo.list.includes(i))); mark2(); redoNext(); };

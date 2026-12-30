@@ -1,14 +1,16 @@
 // Turns a photo of one garment into a clean product-style picture. Two services can do it:
 //   Cloudflare Workers AI (free daily allowance, no card): CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_AI_TOKEN
-//   Google (paid, about 7 cents a picture): GEMINI_API_KEY. Used instead when it's set.
+//   Google (about 3.5 cents a picture, covered by the $10 monthly credit in Google AI Pro): GEMINI_API_KEY.
+//   Google is the stronger model and is used whenever its key is set.
 // Setup: docs/closet/AI-PHOTOS.md
 const env = (k: string) => (process.env[k] ?? "").trim();
-export type Service = { name: "cloudflare" | "google"; size: number; perDay: number };
+export type Service = { name: "cloudflare" | "google"; size: number; perDay: number; perMonth: number };
 // size: the longest side of the photo the phone sends. Cloudflare's model takes less than 512 px.
-// perDay: 10,000 free units a day at about 126 a picture; for Google, a stop on surprises.
+// perDay: 10,000 free units a day at about 126 a picture.
+// perMonth: 250 Google pictures is about $9, inside the $10 credit. Counted here, per UTC month.
 export const service = (): Service | null =>
-  env("GEMINI_API_KEY").length > 10 ? { name: "google", size: 1024, perDay: 80 }
-  : env("CLOUDFLARE_ACCOUNT_ID") && env("CLOUDFLARE_AI_TOKEN") ? { name: "cloudflare", size: 511, perDay: 75 }
+  env("GEMINI_API_KEY").length > 10 ? { name: "google", size: 1024, perDay: 100, perMonth: 250 }
+  : env("CLOUDFLARE_ACCOUNT_ID") && env("CLOUDFLARE_AI_TOKEN") ? { name: "cloudflare", size: 511, perDay: 75, perMonth: 3000 }
   : null;
 
 const LAID: Record<string, string> = {
@@ -56,7 +58,7 @@ async function cloudflare(photo: string, category: string, ratio: number): Promi
 }
 
 async function google(photo: string, category: string): Promise<Retouched> {
-  const r = await fetch(`https://generativelanguage.googleapis.com/v1/models/${encodeURIComponent(env("GEMINI_IMAGE_MODEL") || "gemini-3.1-flash-image")}:generateContent`, {
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1/models/${encodeURIComponent(env("GEMINI_IMAGE_MODEL") || "gemini-nano-banana-3")}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": env("GEMINI_API_KEY") },
     body: JSON.stringify({ contents: [{ parts: [{ text: prompt(category) }, { inline_data: { mime_type: "image/jpeg", data: photo } }] }] }),

@@ -164,7 +164,8 @@ export const retouch = action({
     if (!service()) return { why: "off" };
     if (photo.length > 1_500_000 || !/^[A-Za-z0-9+/=]+$/.test(photo) || !(ratio > 0)) return { why: "failed" };
     const start = await ctx.runMutation(internal.closet.spend, { id });
-    if (!start) return { why: "limit" };
+    if (!start) return { why: "off" };
+    if ("stop" in start) return { why: start.stop as string };
     const made = await askModel(photo, start.category, ratio);
     if (!made.ok) return { why: made.why };
     const file = await ctx.storage.store(new Blob([made.bytes as any], { type: made.type }));
@@ -179,8 +180,11 @@ export const spend = internalMutation({
   handler: async (ctx, { id }) => {
     const row = await find(ctx, "closetItems", id);
     const s = await settings(ctx), today = now().slice(0, 10), count = s?.aiDay === today ? s.aiCount ?? 0 : 0;
-    if (count >= (service()?.perDay ?? 0)) return null;
-    if (s) await ctx.db.patch(s._id, { aiDay: today, aiCount: count + 1 });
+    const month = today.slice(0, 7), inMonth = s?.aiMonth === month ? s.aiMonthCount ?? 0 : 0, use = service();
+    if (!use) return null;
+    if (inMonth >= use.perMonth) return { stop: "month" as const };
+    if (count >= use.perDay) return { stop: "limit" as const };
+    if (s) await ctx.db.patch(s._id, { aiDay: today, aiCount: count + 1, aiMonth: month, aiMonthCount: inMonth + 1 });
     return { category: row.category };
   },
 });

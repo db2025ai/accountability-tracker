@@ -855,6 +855,13 @@ test("closet: photos, details, outfits, trips and wears, from the app and from C
   expect(await t.action(api.closet.retouch, { appKey, id: shirt, photo: "not base64!", ratio: 1 })).toEqual({ why: "failed" });
   await t.mutation(api.closet.saveRetouch, { appKey, id: shirt });
   await t.run(async (ctx) => { const s = (await ctx.db.query("closetSettings").first())!; await ctx.db.patch(s._id, { aiCount: 80 }); });
+  const twin = { appKey, id: shirt, photo: btoa("x"), ratio: 1 };
+  expect(await t.action(api.closet.retouch, twin)).toEqual({ why: "limit" });
+  await t.run(async (ctx) => { const s = (await ctx.db.query("closetSettings").first())!; expect(s.aiMonthCount).toBeGreaterThan(2); await ctx.db.patch(s._id, { aiCount: 0, aiMonthCount: 250 }); });
+  process.env.GEMINI_API_KEY = "g".repeat(39);
+  expect(await t.action(api.closet.retouch, twin)).toEqual({ why: "month" });
+  delete process.env.GEMINI_API_KEY;
+  await t.run(async (ctx) => { const s = (await ctx.db.query("closetSettings").first())!; await ctx.db.patch(s._id, { aiCount: 80 }); });
   expect(await t.action(api.closet.retouch, { appKey, id: shirt, photo: btoa("small photo"), ratio: 0.8 })).toEqual({ why: "limit" });
   expect(calls).toBe(2);
   vi.unstubAllGlobals();
