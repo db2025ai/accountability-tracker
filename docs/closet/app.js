@@ -125,8 +125,8 @@ const open = async f => { const u = URL.createObjectURL(f); try { return await p
 const jpeg = (img, max = 900) => { const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.naturalWidth * k)); c.height = Math.max(1, Math.round(img.naturalHeight * k)); const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.imageSmoothingQuality = 'high'; x.drawImage(img, 0, 0, c.width, c.height); return new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('blob')), 'image/jpeg', .82)); };
 /* If the phone runs out of memory mid-cutout the whole app restarts, so note the try first. After two of those, keep
    the photo as it is; one that finishes clears the count. A photo that's already cut out never needs the model. */
-const cut = async img => {
-  const tries = Number(store.get('closet_cut_tries') || 0); if (tries >= 2) { cut.off = true; return null; }
+const safeCut = async img => {
+  const tries = Number(store.get('closet_cut_tries') || 0); if (tries >= 2) { safeCut.off = true; return null; }
   store.set('closet_cut_tries', String(tries + 1)); try { return await window.cutout(img); } finally { store.set('closet_cut_tries', null); }
 };
 const addPhotos = async files => {
@@ -134,7 +134,7 @@ const addPhotos = async files => {
   adding = { n: 0, of: files.length }; let bad = 0; UI.cat = 'All'; UI.sort = 'new'; go('closet');
   for (const f of files) {
     try {
-      const img = await open(f), photo = await upload(await jpeg(img)); let c = null; try { c = await cut(img); } catch (e) { console.error('[Closet] cutout', e); }
+      const img = await open(f), photo = await upload(await jpeg(img)); let c = null; try { c = await safeCut(img); } catch (e) { console.error('[Closet] cutout', e); }
       const cut = c ? await upload(c.blob) : null;
       if (await change('addItem', { photo, ...(cut ? { cut } : {}), fields: { name: NEW, ...(c ? { ratio: c.ratio, hex: c.hex } : {}) } }, true) === null) bad++;
       else if ($('sheet').dataset.kind === 'waiting' || (!$('sheet').open && adding.n === bad)) sortNext();
@@ -142,7 +142,7 @@ const addPhotos = async files => {
     adding.n++; draw();
   }
   adding = null; draw(); if ($('sheet').dataset.kind === 'waiting') sortNext();
-  if (cut.off) { cut.off = false; store.set('closet_cut_tries', null); toast('This phone ran out of memory removing backgrounds, so these kept theirs. In Photos, hold your finger on the piece, copy or save it, and add that instead.', 12000); }
+  if (safeCut.off) { safeCut.off = false; store.set('closet_cut_tries', null); toast('This phone ran out of memory removing backgrounds, so these kept theirs. In Photos, hold your finger on the piece, copy or save it, and add that instead.', 12000); }
   if (bad) toast(bad === 1 ? 'One photo couldn’t be added. Try it again.' : `${bad} photos couldn’t be added. Try them again.`);
 };
 
